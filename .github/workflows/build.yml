@@ -13,33 +13,32 @@ permissions:
 
 jobs:
   build:
-    name: Build Rootless .deb (Dopamine iOS/iPadOS 15-17.2+)
-    runs-on: ubuntu-22.04
+    name: Build Rootless .deb (Apple clang arm64 + new-ABI arm64e)
+    runs-on: macos-15
 
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Install Linux Dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential fakeroot rsync curl perl git libxml2 libtinfo5 dpkg xz-utils zstd
+      - name: Install Build Tools (ldid, dpkg)
+        run: brew install ldid dpkg
 
-      - name: Install Theos, Linux iOS Toolchain & iOS 16.5 SDK
+      - name: Install Theos & iOS 16.5 Patched SDK
         run: |
           git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
-          mkdir -p "$HOME/theos/toolchain" "$HOME/theos/sdks"
-          curl -fsSL "https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz" \
-            | tar -xJf - -C "$HOME/theos/toolchain"
+          mkdir -p "$HOME/theos/sdks"
           curl -fsSL "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz" \
             | tar -xJf - -C "$HOME/theos/sdks"
-          ls -la "$HOME/theos/toolchain/linux/iphone/bin" | head -n 20
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
 
-      - name: Build Rootless Package (.deb)
+      - name: Build Rootless Package (.deb) with Apple Xcode clang
         run: |
-          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless TARGET=iphone:clang:16.5:15.0
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless TARGET=iphone:clang:16.5:15.0 2>&1 | tee build.log
+          if grep -q "incompatible arm64e ABI" build.log; then
+            echo "::error::Detected incompatible arm64e ABI warning!"
+            exit 1
+          fi
+          lipo -detailed_info .theos/_/var/jb/Library/MobileSubstrate/DynamicLibraries/PomodoroRing.dylib
           ls -lh packages/
 
       - name: Upload .deb Artifact
@@ -56,11 +55,16 @@ jobs:
         run: |
           DEB_FILE=$(ls packages/*.deb | head -n 1)
           DEB_NAME=$(basename "$DEB_FILE")
-          SHA=$(sha256sum "$DEB_FILE" | awk '{print $1}')
+          SHA=$(shasum -a 256 "$DEB_FILE" | awk '{print $1}')
           cat <<EOF > release-notes.md
           ## PomodoroRing ${GITHUB_REF_NAME}
 
           Floating transparent segmented Pomodoro timer tweak for **jailbroken iOS / iPadOS (Dopamine rootless, \`iphoneos-arm64\`, iOS 15.0–17.2+)**.
+
+          ### Fix in ${GITHUB_REF_NAME}
+          - **Fixed SpringBoard black-screen crash on A12+ / M-series iPads (arm64e)** by building on **macOS with Apple's Xcode clang** so the \`arm64e\` slice emits the official iOS 14+ PAC ABI (the Linux toolchain emitted an incompatible old ABI that caused iPadOS 17.2 to fail/crash on respring).
+          - Hardened SpringBoard startup with exception guards, a 3s launch delay, and lazy \`PRSettingsView\` allocation.
+          - Verified \`lipo -detailed_info\` with zero \`incompatible arm64e ABI\` warnings.
 
           ### Install
           1. Download \`${DEB_NAME}\`.

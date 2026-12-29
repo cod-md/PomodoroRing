@@ -45,10 +45,6 @@
 
 @implementation PRRootViewController
 
-- (BOOL)shouldAutorotate {
-    return YES;
-}
-
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations {
     return UIInterfaceOrientationMaskAll;
 }
@@ -96,7 +92,12 @@
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _config = [PRConfig loadFromDisk];
+        @try {
+            _config = [PRConfig loadFromDisk];
+        } @catch (NSException *ex) {
+            _config = [PRConfig defaultConfig];
+        }
+        if (!_config) _config = [PRConfig defaultConfig];
         _activeSegmentIndex = 0;
         _activePhase = PRPhaseStudy;
         _isRunning = NO;
@@ -116,7 +117,7 @@
                                                object:nil];
 
     [self attachToActiveSceneIfNeeded];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self attachToActiveSceneIfNeeded];
     });
 }
@@ -156,72 +157,74 @@
 }
 
 - (void)attachToActiveSceneIfNeeded {
-    UIWindowScene *scene = [self findBestWindowScene];
-    if (!scene) return;
+    @try {
+        UIWindowScene *scene = [self findBestWindowScene];
+        if (!scene) return;
 
-    if (self.window && self.window.windowScene == scene) {
-        [self applyConfigToViews];
-        return;
-    }
+        if (self.window && self.window.windowScene == scene) {
+            [self applyConfigToViews];
+            return;
+        }
 
-    BOOL wasSettingsOpen = (self.settingsView && !self.settingsView.hidden);
-    if (self.window) {
-        self.window.hidden = YES;
-        self.window = nil;
-        self.ringView = nil;
+        BOOL wasSettingsOpen = (self.settingsView && !self.settingsView.hidden);
+        if (self.window) {
+            self.window.hidden = YES;
+            self.window = nil;
+            self.ringView = nil;
+            self.settingsView = nil;
+        }
+
+        PRPassThroughWindow *win = [[PRPassThroughWindow alloc] initWithWindowScene:scene];
+        win.frame = scene.coordinateSpace.bounds;
+        win.backgroundColor = [UIColor clearColor];
+        win.windowLevel = UIWindowLevelAlert + 50.0;
+        win.clipsToBounds = NO;
+
+        PRRootViewController *vc = [[PRRootViewController alloc] init];
+        vc.view.backgroundColor = [UIColor clearColor];
+        __weak typeof(self) weakSelf = self;
+        vc.onLayout = ^(CGSize size) {
+            [weakSelf layoutRingAndPanelInSize:size];
+        };
+        win.rootViewController = vc;
+
+        CGFloat d = self.config.diameter;
+        PRRingView *ring = [[PRRingView alloc] initWithFrame:CGRectMake(0, 0, d, d)];
+        ring.config = self.config;
+        [vc.view addSubview:ring];
+
+        UITapGestureRecognizer *singleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleSingleTap)];
+        singleTap.numberOfTapsRequired = 1;
+
+        UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleDoubleTap)];
+        doubleTap.numberOfTapsRequired = 2;
+        [singleTap requireGestureRecognizerToFail:doubleTap];
+
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleRingPan:)];
+        UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleRingLongPress:)];
+        longPress.minimumPressDuration = 0.55;
+
+        [ring addGestureRecognizer:singleTap];
+        [ring addGestureRecognizer:doubleTap];
+        [ring addGestureRecognizer:pan];
+        [ring addGestureRecognizer:longPress];
+
+        win.ringView = ring;
+        win.hidden = NO;
+
+        self.window = win;
+        self.ringView = ring;
         self.settingsView = nil;
+
+        [self applyConfigToViews];
+        [self layoutRingAndPanelInSize:vc.view.bounds.size];
+
+        if (wasSettingsOpen) {
+            [self openSettingsPanel];
+        }
+    } @catch (NSException *ex) {
+        NSLog(@"[PomodoroRing] attachToActiveScene exception: %@", ex);
     }
-
-    PRPassThroughWindow *win = [[PRPassThroughWindow alloc] initWithWindowScene:scene];
-    win.frame = scene.coordinateSpace.bounds;
-    win.backgroundColor = [UIColor clearColor];
-    win.windowLevel = UIWindowLevelAlert + 50.0;
-    win.clipsToBounds = NO;
-
-    PRRootViewController *vc = [[PRRootViewController alloc] init];
-    vc.view.backgroundColor = [UIColor clearColor];
-    __weak typeof(self) weakSelf = self;
-    vc.onLayout = ^(CGSize size) {
-        [weakSelf layoutRingAndPanelInSize:size];
-    };
-    win.rootViewController = vc;
-
-    CGFloat d = self.config.diameter;
-    PRRingView *ring = [[PRRingView alloc] initWithFrame:CGRectMake(0, 0, d, d)];
-    ring.config = self.config;
-    [vc.view addSubview:ring];
-
-    UITapGestureRecognizer *singleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleSingleTap)];
-    singleTap.numberOfTapsRequired = 1;
-
-    UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleDoubleTap)];
-    doubleTap.numberOfTapsRequired = 2;
-    [singleTap requireGestureRecognizerToFail:doubleTap];
-
-    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleRingPan:)];
-    UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleRingLongPress:)];
-    longPress.minimumPressDuration = 0.55;
-
-    [ring addGestureRecognizer:singleTap];
-    [ring addGestureRecognizer:doubleTap];
-    [ring addGestureRecognizer:pan];
-    [ring addGestureRecognizer:longPress];
-
-    PRSettingsView *panel = [[PRSettingsView alloc] initWithConfig:self.config];
-    panel.delegate = self;
-    panel.hidden = !wasSettingsOpen;
-    [vc.view addSubview:panel];
-
-    win.ringView = ring;
-    win.settingsView = panel;
-    win.hidden = NO;
-
-    self.window = win;
-    self.ringView = ring;
-    self.settingsView = panel;
-
-    [self applyConfigToViews];
-    [self layoutRingAndPanelInSize:vc.view.bounds.size];
 }
 
 - (void)layoutRingAndPanelInSize:(CGSize)size {
@@ -446,7 +449,15 @@
 
 - (void)openSettingsPanel {
     [self attachToActiveSceneIfNeeded];
-    if (!self.settingsView) return;
+    if (!self.window || !self.window.rootViewController) return;
+    if (!self.settingsView) {
+        PRSettingsView *panel = [[PRSettingsView alloc] initWithConfig:self.config];
+        panel.delegate = self;
+        panel.hidden = YES;
+        [self.window.rootViewController.view addSubview:panel];
+        self.window.settingsView = panel;
+        self.settingsView = panel;
+    }
     self.settingsView.config = self.config;
     self.settingsView.hidden = NO;
     [self.settingsView reloadUI];
