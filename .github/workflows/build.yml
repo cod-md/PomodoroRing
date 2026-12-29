@@ -143,9 +143,8 @@ jobs:
           Floating transparent segmented Pomodoro timer tweak for **jailbroken iOS / iPadOS (Dopamine rootless, \`iphoneos-arm64\`, iOS 15.0–17.2+)**.
 
           ### What's New in ${GITHUB_REF_NAME}
-          - **One-Shot Start / Pause Animation Only:** Removed the continuous pulsing/breathing white halo while running so the white circle stays completely still and distraction-free during focus sessions — animating only on **Start** (outward ripple + quick pop) and **Pause** (inward ripple + squeeze + crisp internal \`⏸\` bars).
-          - **Double-Tap for Today's Completed Sessions:** Double-tapping the ring now shows or hides a frosted pill badge right below the ring displaying today's completed study sessions and total study time (persisted across resprings, auto-resetting at local midnight). Long-press the ring to open the live editor.
-          - Still includes **Hold Home Button 3s to Show/Hide Ring** and native Apple Xcode \`clang\` \`arm64e\` PAC ABI build.
+          - **2s Home Button Hold:** Reduced the Home button hold duration from **3s to 2s** to show or hide the floating ring (and lowered the short Siri hold cutoff to 1.2s so aiming for 2s doesn't accidentally trigger Siri).
+          - Keeps the **one-shot Start / Pause animation**, **double-tap daily completed sessions badge**, and native Apple Xcode \`clang\` \`arm64e\` PAC ABI build.
 
           ### Install
           1. Download \`${DEB_NAME}\`.

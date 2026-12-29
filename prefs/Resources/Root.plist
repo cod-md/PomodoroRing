@@ -10,7 +10,7 @@
 			<key>label</key>
 			<string>Floating Timer</string>
 			<key>footerText</key>
-			<string>Single-tap starts/pauses. Double-tap shows or hides today's completed sessions below the ring. Long-press the ring to open the live editor. Press and hold the Home button for 3 seconds to show or hide the ring.</string>
+			<string>Single-tap starts/pauses. Double-tap shows or hides today's completed sessions below the ring. Long-press the ring to open the live editor. Press and hold the Home button for 2 seconds to show or hide the ring.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -40,7 +40,7 @@
 			<key>key</key>
 			<string>homeHoldToggleEnabled</string>
 			<key>label</key>
-			<string>Hold Home Button 3s to Show/Hide</string>
+			<string>Hold Home Button 2s to Show/Hide</string>
 		</dict>
 		<dict>
 			<key>cell</key>

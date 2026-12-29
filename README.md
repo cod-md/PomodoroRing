@@ -23,7 +23,7 @@ A floating, **transparent, segmented Pomodoro timer** tweak for **jailbroken iOS
 | **Single tap** | Start / Pause (one-shot ripple & pop on Start/Pause; steady still bead while running) |
 | **Double tap** | Show / hide today's completed study sessions badge below the ring |
 | **Long press (on ring)** | Open live Settings editor |
-| **Hold Home button 3s** | Show / hide the floating ring anytime (toggleable in Controls & Settings) |
+| **Hold Home button 2s** | Show / hide the floating ring anytime (toggleable in Controls & Settings) |
 | **Drag** | Move circle anywhere on screen (position persists across rotations) |
 
 ## Installation (Dopamine / iPadOS 17.2 Rootless)

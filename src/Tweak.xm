@@ -73,7 +73,7 @@ static void PRCancelHomeHoldTimer(void) {
             gPRActiveHomeButton = self;
             gPRHomeHoldStartTime = CFAbsoluteTimeGetCurrent();
 
-            NSTimer *timer = [NSTimer timerWithTimeInterval:3.0 repeats:NO block:^(NSTimer * _Nonnull t) {
+            NSTimer *timer = [NSTimer timerWithTimeInterval:2.0 repeats:NO block:^(NSTimer * _Nonnull t) {
                 gPRHomeHoldTimer = nil;
                 if (gPRScreenIsBlanked || ![[PRManager shared] isHomeHoldToggleEnabled]) {
                     return;
@@ -107,7 +107,7 @@ static void PRCancelHomeHoldTimer(void) {
             BOOL shouldReplayLongPress = (!gPRHomeHoldTriggered &&
                                           gPRHomeHoldSuppressedLongPress &&
                                           held >= 0.35 &&
-                                          held < 1.8 &&
+                                          held < 1.2 &&
                                           gPRPendingButtonActions != nil);
             SBHomeHardwareButtonActions *pending = gPRPendingButtonActions;
             PRCancelHomeHoldTimer();
