@@ -8,28 +8,40 @@ on:
       runner:
         description: 'GitHub macOS runner label'
         required: false
-        default: 'macos-26'
+        default: 'macos-26-intel'
         type: choice
         options:
-          - macos-26
           - macos-26-intel
-          - macos-15
+          - macos-26
           - macos-15-intel
+          - macos-15
 
 permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build Rootless .deb (Apple clang arm64 + new-ABI arm64e)
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+  compile:
+    name: Compile & Sign (Apple clang arm64 + new-ABI arm64e)
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
 
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Install Build Tools (ldid, dpkg)
-        run: brew install ldid dpkg
+      - name: Download Prebuilt ldid (No Homebrew)
+        run: |
+          mkdir -p "$HOME/bin"
+          ARCH=$(uname -m)
+          if [ "$ARCH" = "arm64" ]; then
+            LDID_ASSET="ldid_macosx_arm64"
+          else
+            LDID_ASSET="ldid_macosx_x86_64"
+          fi
+          curl -fsSL "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/${LDID_ASSET}" -o "$HOME/bin/ldid"
+          chmod +x "$HOME/bin/ldid"
+          xattr -d com.apple.quarantine "$HOME/bin/ldid" 2>/dev/null || true
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          ls -lh "$HOME/bin/ldid"
 
       - name: Install Theos & iOS 16.5 Patched SDK
         run: |
@@ -39,21 +51,83 @@ jobs:
             | tar -xJf - -C "$HOME/theos/sdks"
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
 
-      - name: Build Rootless Package (.deb) with Apple Xcode clang
+      - name: Stage Rootless Build with Apple Xcode clang
         run: |
-          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless TARGET=iphone:clang:16.5:15.0 2>&1 | tee build.log
+          set -o pipefail
+          make stage FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless TARGET=iphone:clang:16.5:15.0 2>&1 | tee build.log
           if grep -q "incompatible arm64e ABI" build.log; then
             echo "::error::Detected incompatible arm64e ABI warning!"
             exit 1
           fi
-          lipo -detailed_info .theos/_/var/jb/Library/MobileSubstrate/DynamicLibraries/PomodoroRing.dylib
-          ls -lh packages/
+          echo "=== Staged Layout ==="
+          find .theos/_ -maxdepth 6
+          DYLIB=$(find .theos/_ -name "PomodoroRing.dylib" | head -n 1)
+          BUNDLE=$(find .theos/_ -name "PomodoroRingPrefs" -type f | head -n 1)
+          test -n "$DYLIB" && test -n "$BUNDLE"
+          echo "=== lipo -detailed_info (tweak) ==="
+          lipo -detailed_info "$DYLIB"
+          echo "=== otool -hv (tweak) ==="
+          otool -hv "$DYLIB"
+          echo "=== lipo -detailed_info (prefs) ==="
+          lipo -detailed_info "$BUNDLE"
+          COPYFILE_DISABLE=1 tar --exclude='._*' -czf staged.tar.gz -C .theos/_ .
+          ls -lh staged.tar.gz
+
+      - name: Upload Staged Binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: PomodoroRing-staged
+          path: staged.tar.gz
+
+  package:
+    name: Package Rootless .deb & Release
+    needs: compile
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Download Staged Binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: PomodoroRing-staged
+          path: staging
+
+      - name: Pack Rootless .deb with dpkg-deb
+        run: |
+          VER=$(awk -F': ' '/^Version:/{print $2}' control | tr -d '\r ')
+          PKG_NAME="com.codmd.pomodororing_${VER}_iphoneos-arm64.deb"
+          rm -rf pkg dist
+          mkdir -p pkg/var/jb pkg/DEBIAN dist
+          tar -xzf staging/staged.tar.gz -C pkg/var/jb
+          # Guard against double var/jb if Theos ever prefixed stage dir
+          if [ -d pkg/var/jb/var/jb ]; then
+            cp -a pkg/var/jb/var/jb/. pkg/var/jb/
+            rm -rf pkg/var/jb/var
+          fi
+          # Normalize modes
+          chmod 0755 pkg/var/jb/Library/MobileSubstrate/DynamicLibraries/PomodoroRing.dylib
+          chmod 0644 pkg/var/jb/Library/MobileSubstrate/DynamicLibraries/PomodoroRing.plist
+          chmod 0755 pkg/var/jb/Library/PreferenceBundles/PomodoroRingPrefs.bundle/PomodoroRingPrefs
+          chmod 0644 pkg/var/jb/Library/PreferenceBundles/PomodoroRingPrefs.bundle/*.plist
+          chmod 0644 pkg/var/jb/Library/PreferenceLoader/Preferences/PomodoroRingPrefs.plist
+          SIZE_KB=$(du -sk pkg/var | awk '{print $1}')
+          awk -v sz="$SIZE_KB" 'BEGIN{IGNORECASE=1} !/^Installed-Size:/{print} END{print "Installed-Size: " sz}' control > pkg/DEBIAN/control
+          chmod 0755 pkg/DEBIAN
+          chmod 0644 pkg/DEBIAN/control
+          dpkg-deb -Zxz --root-owner-group -b pkg "dist/${PKG_NAME}"
+          echo "=== CONTROL ==="
+          dpkg-deb -f "dist/${PKG_NAME}"
+          echo "=== CONTENTS ==="
+          dpkg-deb -c "dist/${PKG_NAME}"
+          echo "DEB_NAME=${PKG_NAME}" >> "$GITHUB_ENV"
 
       - name: Upload .deb Artifact
         uses: actions/upload-artifact@v4
         with:
           name: PomodoroRing-rootless-deb
-          path: packages/*.deb
+          path: dist/*.deb
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -61,18 +135,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          DEB_FILE=$(ls packages/*.deb | head -n 1)
-          DEB_NAME=$(basename "$DEB_FILE")
-          SHA=$(shasum -a 256 "$DEB_FILE" | awk '{print $1}')
+          DEB_FILE="dist/${DEB_NAME}"
+          SHA=$(sha256sum "$DEB_FILE" | awk '{print $1}')
           cat <<EOF > release-notes.md
           ## PomodoroRing ${GITHUB_REF_NAME}
 
           Floating transparent segmented Pomodoro timer tweak for **jailbroken iOS / iPadOS (Dopamine rootless, \`iphoneos-arm64\`, iOS 15.0–17.2+)**.
 
           ### Fix in ${GITHUB_REF_NAME}
-          - **Fixed SpringBoard black-screen crash on A12+ / M-series iPads (arm64e)** by building on **macOS with Apple's Xcode clang** so the \`arm64e\` slice emits the official iOS 14+ PAC ABI (the Linux toolchain emitted an incompatible old ABI that caused iPadOS 17.2 to fail/crash on respring).
+          - **Fixed SpringBoard black-screen crash on A12+ / M-series iPads (arm64e)** by compiling & linking on **macOS with Apple's Xcode clang** so the \`arm64e\` slice emits the official iOS 14+ PAC ABI (zero \`incompatible arm64e ABI\` warnings, verified via \`lipo -detailed_info\` and \`otool -hv\`).
           - Hardened SpringBoard startup with exception guards, a 3s launch delay, and lazy \`PRSettingsView\` allocation.
-          - Verified \`lipo -detailed_info\` with zero \`incompatible arm64e ABI\` warnings.
+          - Fixed rootless \`PreferenceLoader\` path (\`/var/jb/Library/PreferenceLoader/Preferences/PomodoroRingPrefs.plist\`) and added bundle \`Info.plist\`.
 
           ### Install
           1. Download \`${DEB_NAME}\`.
