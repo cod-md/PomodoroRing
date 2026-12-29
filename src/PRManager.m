@@ -78,6 +78,11 @@
 @property (nonatomic, assign) BOOL started;
 @property (nonatomic, assign) BOOL isAnimatingVisibility;
 @property (nonatomic, assign) NSUInteger visibilityAnimToken;
+@property (nonatomic, strong) PRSessionStats *sessionStats;
+@property (nonatomic, strong, nullable) UIVisualEffectView *sessionsBadgeView;
+@property (nonatomic, strong, nullable) UILabel *sessionsBadgeLabel;
+@property (nonatomic, assign) BOOL sessionsBadgeVisible;
+@property (nonatomic, assign) NSUInteger badgeAnimToken;
 @end
 
 @implementation PRManager
@@ -100,6 +105,11 @@
             _config = [PRConfig defaultConfig];
         }
         if (!_config) _config = [PRConfig defaultConfig];
+        @try {
+            _sessionStats = [PRSessionStats loadToday];
+        } @catch (NSException *ex) {
+            _sessionStats = [[PRSessionStats alloc] init];
+        }
         _activeSegmentIndex = 0;
         _activePhase = PRPhaseStudy;
         _isRunning = NO;
@@ -174,6 +184,8 @@
             self.window = nil;
             self.ringView = nil;
             self.settingsView = nil;
+            self.sessionsBadgeView = nil;
+            self.sessionsBadgeLabel = nil;
         }
 
         PRPassThroughWindow *win = [[PRPassThroughWindow alloc] initWithWindowScene:scene];
@@ -194,6 +206,23 @@
         PRRingView *ring = [[PRRingView alloc] initWithFrame:CGRectMake(0, 0, d, d)];
         ring.config = self.config;
         [vc.view addSubview:ring];
+
+        UIBlurEffect *badgeBlur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark];
+        UIVisualEffectView *badgeView = [[UIVisualEffectView alloc] initWithEffect:badgeBlur];
+        badgeView.userInteractionEnabled = NO;
+        badgeView.layer.masksToBounds = YES;
+        badgeView.layer.borderWidth = 0.75;
+        badgeView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+        badgeView.hidden = !self.sessionsBadgeVisible;
+        badgeView.alpha = self.sessionsBadgeVisible ? 0.96 : 0.0;
+
+        UILabel *badgeLabel = [[UILabel alloc] init];
+        badgeLabel.textAlignment = NSTextAlignmentCenter;
+        badgeLabel.textColor = [UIColor whiteColor];
+        badgeLabel.font = [UIFont monospacedDigitSystemFontOfSize:13.0 weight:UIFontWeightSemibold];
+        badgeLabel.numberOfLines = 1;
+        [badgeView.contentView addSubview:badgeLabel];
+        [vc.view addSubview:badgeView];
 
         UITapGestureRecognizer *singleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleSingleTap)];
         singleTap.numberOfTapsRequired = 1;
@@ -217,7 +246,10 @@
         self.window = win;
         self.ringView = ring;
         self.settingsView = nil;
+        self.sessionsBadgeView = badgeView;
+        self.sessionsBadgeLabel = badgeLabel;
 
+        [self updateSessionsBadgeTextAndLayout];
         [self applyConfigToViews];
         [self layoutRingAndPanelInSize:vc.view.bounds.size];
 
@@ -242,6 +274,7 @@
         self.ringView.bounds = CGRectMake(0, 0, d, d);
         self.ringView.center = CGPointMake(cx, cy);
         [self.ringView setNeedsLayout];
+        [self layoutSessionsBadgeInSize:size];
     }
 
     if (self.settingsView && !self.settingsView.hidden) {
@@ -252,6 +285,92 @@
         if (CGPointEqualToPoint(c, CGPointZero) || c.x < 40 || c.y < 60 || c.x > size.width || c.y > size.height) {
             self.settingsView.center = CGPointMake(size.width * 0.5, size.height * 0.5);
         }
+    }
+}
+
+- (void)layoutSessionsBadgeInSize:(CGSize)size {
+    if (!self.ringView || !self.sessionsBadgeView || !self.sessionsBadgeLabel) return;
+    if (size.width <= 0 || size.height <= 0) return;
+
+    [self.sessionsBadgeLabel sizeToFit];
+    CGSize labelSize = self.sessionsBadgeLabel.bounds.size;
+    CGFloat bw = ceil(labelSize.width) + 24.0;
+    CGFloat bh = MAX(30.0, ceil(labelSize.height) + 12.0);
+    bw = MIN(bw, size.width - 16.0);
+
+    self.sessionsBadgeView.bounds = CGRectMake(0, 0, bw, bh);
+    self.sessionsBadgeView.layer.cornerRadius = bh * 0.5;
+    self.sessionsBadgeLabel.frame = CGRectMake(12.0, (bh - labelSize.height) * 0.5, bw - 24.0, labelSize.height);
+
+    CGFloat halfRing = self.config.diameter * 0.5;
+    CGFloat bx = fmin(size.width - bw * 0.5 - 8.0, fmax(bw * 0.5 + 8.0, self.ringView.center.x));
+    CGFloat belowY = self.ringView.center.y + halfRing + 8.0 + bh * 0.5;
+    CGFloat by = belowY;
+    if (belowY + bh * 0.5 > size.height - 12.0) {
+        // Flip cleanly above the ring when parked at the very bottom edge
+        by = MAX(bh * 0.5 + 24.0, self.ringView.center.y - halfRing - 8.0 - bh * 0.5);
+    }
+    self.sessionsBadgeView.center = CGPointMake(bx, by);
+}
+
+- (void)updateSessionsBadgeTextAndLayout {
+    if (!self.sessionsBadgeLabel) return;
+    self.sessionsBadgeLabel.text = [self.sessionStats formattedBadgeText];
+    if (self.ringView && self.ringView.superview) {
+        [self layoutSessionsBadgeInSize:self.ringView.superview.bounds.size];
+    }
+}
+
+- (void)hideSessionsBadgeImmediately {
+    self.sessionsBadgeVisible = NO;
+    self.badgeAnimToken += 1;
+    if (self.sessionsBadgeView) {
+        self.sessionsBadgeView.hidden = YES;
+        self.sessionsBadgeView.alpha = 0.0;
+        self.sessionsBadgeView.transform = CGAffineTransformIdentity;
+    }
+}
+
+- (void)toggleSessionsBadge {
+    if (!self.ringView || !self.config.enabled) return;
+    if (!self.sessionsBadgeView) {
+        [self attachToActiveSceneIfNeeded];
+    }
+    if (!self.sessionsBadgeView) return;
+
+    [self.sessionStats refreshForTodayIfNeeded];
+    self.sessionsBadgeVisible = !self.sessionsBadgeVisible;
+    BOOL show = self.sessionsBadgeVisible;
+    [self updateSessionsBadgeTextAndLayout];
+    [self playHapticLight];
+
+    self.badgeAnimToken += 1;
+    NSUInteger token = self.badgeAnimToken;
+    UIVisualEffectView *badge = self.sessionsBadgeView;
+
+    if (show) {
+        badge.hidden = NO;
+        badge.alpha = 0.0;
+        badge.transform = CGAffineTransformMakeScale(0.84, 0.84);
+        [UIView animateWithDuration:0.22
+                              delay:0.0
+                            options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            badge.alpha = 0.96;
+            badge.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    } else {
+        [UIView animateWithDuration:0.18
+                              delay:0.0
+                            options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            badge.alpha = 0.0;
+            badge.transform = CGAffineTransformMakeScale(0.84, 0.84);
+        } completion:^(BOOL finished) {
+            if (self.badgeAnimToken != token) return;
+            badge.hidden = YES;
+            badge.transform = CGAffineTransformIdentity;
+        }];
     }
 }
 
@@ -268,6 +387,9 @@
     if (self.ringView) {
         if (!self.isAnimatingVisibility) {
             self.ringView.hidden = !self.config.enabled;
+            if (!self.config.enabled && self.sessionsBadgeVisible) {
+                [self hideSessionsBadgeImmediately];
+            }
         }
         self.ringView.config = self.config;
         self.ringView.activeSegmentIndex = self.activeSegmentIndex;
@@ -296,11 +418,7 @@
 }
 
 - (void)handleDoubleTap {
-    if (self.settingsView && !self.settingsView.hidden) {
-        [self closeSettingsPanel];
-    } else {
-        [self openSettingsPanel];
-    }
+    [self toggleSessionsBadge];
 }
 
 - (void)handleRingPan:(UIPanGestureRecognizer *)pan {
@@ -316,6 +434,7 @@
     CGFloat cx = fmin(size.width - half - 6.0, fmax(half + 6.0, self.ringView.center.x + delta.x));
     CGFloat cy = fmin(size.height - half - 14.0, fmax(half + 24.0, self.ringView.center.y + delta.y));
     self.ringView.center = CGPointMake(cx, cy);
+    [self layoutSessionsBadgeInSize:size];
 
     if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
         self.config.centerXRatio = cx / size.width;
@@ -380,6 +499,13 @@
     if (!self.isRunning) return;
     NSTimeInterval left = self.phaseEndTimestamp - CFAbsoluteTimeGetCurrent();
     if (left <= 0.0) {
+        if (self.activePhase == PRPhaseStudy &&
+            self.activeSegmentIndex >= 0 &&
+            self.activeSegmentIndex < (NSInteger)self.config.segments.count) {
+            PRSegment *doneSeg = self.config.segments[self.activeSegmentIndex];
+            [self.sessionStats recordCompletedStudyMinutes:doneSeg.studyMinutes];
+            [self updateSessionsBadgeTextAndLayout];
+        }
         [self playPhaseTransitionFeedback];
         [self advancePhase];
     } else {
@@ -506,8 +632,11 @@
         [gen impactOccurred];
     }
 
-    if (!shouldShow && self.settingsView && !self.settingsView.hidden) {
-        [self closeSettingsPanel];
+    if (!shouldShow) {
+        [self hideSessionsBadgeImmediately];
+        if (self.settingsView && !self.settingsView.hidden) {
+            [self closeSettingsPanel];
+        }
     }
 
     if (shouldShow) {

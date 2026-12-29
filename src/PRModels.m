@@ -2,6 +2,7 @@
 #import <notify.h>
 
 NSString * const kPRPrefsPath = @"/var/mobile/Library/Preferences/com.codmd.pomodororing.json";
+NSString * const kPRStatsPath = @"/var/mobile/Library/Preferences/com.codmd.pomodororing.stats.json";
 NSString * const kPRReloadNotification = @"com.codmd.pomodororing/reload";
 NSString * const kPROpenEditorNotification = @"com.codmd.pomodororing/open-editor";
 NSString * const kPRResetPositionNotification = @"com.codmd.pomodororing/reset-position";
@@ -335,6 +336,104 @@ NSString *PRFormatDuration(NSTimeInterval seconds) {
                                                      error:&err];
     if (err || !data) return NO;
     return [data writeToFile:kPRPrefsPath atomically:YES];
+}
+
+@end
+
+@implementation PRSessionStats
+
++ (NSString *)todayDateString {
+    NSDateComponents *comps = [[NSCalendar currentCalendar]
+                               components:(NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay)
+                               fromDate:[NSDate date]];
+    return [NSString stringWithFormat:@"%04ld-%02ld-%02ld",
+            (long)comps.year, (long)comps.month, (long)comps.day];
+}
+
++ (instancetype)loadToday {
+    PRSessionStats *stats = [[PRSessionStats alloc] init];
+    NSString *today = [self todayDateString];
+    stats.dateString = today;
+    stats.completedCount = 0;
+    stats.totalStudyMinutes = 0.0;
+
+    NSData *data = [NSData dataWithContentsOfFile:kPRStatsPath];
+    if (!data) return stats;
+
+    NSError *err = nil;
+    id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:&err];
+    if (err || ![json isKindOfClass:[NSDictionary class]]) return stats;
+
+    NSDictionary *dict = (NSDictionary *)json;
+    NSString *storedDate = [dict[@"date"] isKindOfClass:[NSString class]] ? dict[@"date"] : @"";
+    if ([storedDate isEqualToString:today]) {
+        if ([dict[@"completedCount"] respondsToSelector:@selector(integerValue)]) {
+            stats.completedCount = MAX(0, [dict[@"completedCount"] integerValue]);
+        }
+        if ([dict[@"totalStudyMinutes"] respondsToSelector:@selector(doubleValue)]) {
+            double mins = [dict[@"totalStudyMinutes"] doubleValue];
+            stats.totalStudyMinutes = isfinite(mins) ? MAX(0.0, mins) : 0.0;
+        }
+    }
+    return stats;
+}
+
+- (void)refreshForTodayIfNeeded {
+    NSString *today = [PRSessionStats todayDateString];
+    if (![self.dateString isEqualToString:today]) {
+        self.dateString = today;
+        self.completedCount = 0;
+        self.totalStudyMinutes = 0.0;
+        [self saveToDisk];
+    }
+}
+
+- (void)recordCompletedStudyMinutes:(double)minutes {
+    [self refreshForTodayIfNeeded];
+    self.completedCount += 1;
+    if (isfinite(minutes) && minutes > 0.0) {
+        self.totalStudyMinutes += minutes;
+    }
+    [self saveToDisk];
+}
+
+- (BOOL)saveToDisk {
+    NSString *dir = [kPRStatsPath stringByDeletingLastPathComponent];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:dir]) {
+        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    }
+    NSDictionary *dict = @{
+        @"date": self.dateString ?: [PRSessionStats todayDateString],
+        @"completedCount": @(self.completedCount),
+        @"totalStudyMinutes": @(self.totalStudyMinutes),
+    };
+    NSError *err = nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:NSJSONWritingPrettyPrinted error:&err];
+    if (err || !data) return NO;
+    return [data writeToFile:kPRStatsPath atomically:YES];
+}
+
+- (NSString *)formattedBadgeText {
+    [self refreshForTodayIfNeeded];
+    if (self.completedCount <= 0) {
+        return @"Today: 0 sessions";
+    }
+    NSString *noun = (self.completedCount == 1) ? @"session" : @"sessions";
+    NSString *dur = @"";
+    if (self.totalStudyMinutes >= 60.0) {
+        NSInteger totalRounded = (NSInteger)llround(self.totalStudyMinutes);
+        NSInteger hrs = totalRounded / 60;
+        NSInteger remMins = totalRounded % 60;
+        dur = (remMins > 0)
+            ? [NSString stringWithFormat:@" · %ldh %ldm", (long)hrs, (long)remMins]
+            : [NSString stringWithFormat:@" · %ldh", (long)hrs];
+    } else if (self.totalStudyMinutes >= 1.0) {
+        dur = [NSString stringWithFormat:@" · %ldm", (long)llround(self.totalStudyMinutes)];
+    } else if (self.totalStudyMinutes > 0.0) {
+        dur = [NSString stringWithFormat:@" · %.1fm", self.totalStudyMinutes];
+    }
+    return [NSString stringWithFormat:@"Today: %ld %@%@", (long)self.completedCount, noun, dur];
 }
 
 @end

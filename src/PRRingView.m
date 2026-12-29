@@ -9,13 +9,11 @@ static inline CGFloat PRDegToRad(CGFloat deg) {
 @interface PRRingView ()
 @property (nonatomic, strong) UILabel *timeLabel;
 @property (nonatomic, strong) UILabel *phaseLabel;
-@property (nonatomic, strong) CAShapeLayer *beadHaloLayer;
 @property (nonatomic, strong) CAShapeLayer *beadRippleLayer;
 @property (nonatomic, strong) CAShapeLayer *beadLayer;
 @property (nonatomic, strong) CAShapeLayer *beadPauseMarkLayer;
 @property (nonatomic, assign) BOOL hasSyncedRunningState;
 @property (nonatomic, assign) BOOL lastRunningState;
-@property (nonatomic, assign) NSUInteger beadAnimToken;
 @end
 
 @implementation PRRingView
@@ -60,10 +58,6 @@ static inline CGFloat PRDegToRad(CGFloat deg) {
         _phaseLabel.layer.shadowOffset = CGSizeMake(0, 1);
         [self addSubview:_phaseLabel];
 
-        _beadHaloLayer = [CAShapeLayer layer];
-        _beadHaloLayer.opacity = 0.0;
-        [self.layer addSublayer:_beadHaloLayer];
-
         _beadRippleLayer = [CAShapeLayer layer];
         _beadRippleLayer.fillColor = [UIColor clearColor].CGColor;
         _beadRippleLayer.strokeColor = [UIColor whiteColor].CGColor;
@@ -82,13 +76,6 @@ static inline CGFloat PRDegToRad(CGFloat deg) {
         [_beadLayer addSublayer:_beadPauseMarkLayer];
     }
     return self;
-}
-
-- (void)didMoveToWindow {
-    [super didMoveToWindow];
-    if (self.window && self.isRunning) {
-        [self startBeadBreathingWithToken:self.beadAnimToken delayBeadScale:NO];
-    }
 }
 
 - (void)layoutSubviews {
@@ -224,24 +211,17 @@ static inline CGFloat PRDegToRad(CGFloat deg) {
 
     if (!valid) {
         self.beadLayer.hidden = YES;
-        self.beadHaloLayer.hidden = YES;
         self.beadRippleLayer.hidden = YES;
         [CATransaction commit];
         return;
     }
 
     self.beadLayer.hidden = NO;
-    self.beadHaloLayer.hidden = NO;
     self.beadRippleLayer.hidden = NO;
 
     CGFloat d = dotR * 2.0;
     CGRect circleBounds = CGRectMake(0, 0, d, d);
     CGPathRef circlePath = [UIBezierPath bezierPathWithOvalInRect:circleBounds].CGPath;
-
-    self.beadHaloLayer.bounds = circleBounds;
-    self.beadHaloLayer.position = dotCenter;
-    self.beadHaloLayer.path = circlePath;
-    self.beadHaloLayer.fillColor = [baseColor colorWithAlphaComponent:0.55].CGColor;
 
     self.beadRippleLayer.bounds = circleBounds;
     self.beadRippleLayer.position = dotCenter;
@@ -273,9 +253,6 @@ static inline CGFloat PRDegToRad(CGFloat deg) {
         self.lastRunningState = self.isRunning;
         [self applySteadyBeadStateForRunning:self.isRunning];
         [CATransaction commit];
-        if (self.isRunning) {
-            [self startBeadBreathingWithToken:self.beadAnimToken delayBeadScale:NO];
-        }
         return;
     }
 
@@ -286,96 +263,29 @@ static inline CGFloat PRDegToRad(CGFloat deg) {
         return;
     }
 
-    if (self.isRunning && ![self.beadHaloLayer animationForKey:@"pr.breathe"]) {
-        [CATransaction commit];
-        [self startBeadBreathingWithToken:self.beadAnimToken delayBeadScale:NO];
-        return;
-    }
-
     [CATransaction commit];
 }
 
 - (void)applySteadyBeadStateForRunning:(BOOL)running {
     if (running) {
         self.beadLayer.opacity = 1.0;
-        self.beadLayer.shadowOpacity = 0.95;
-        self.beadLayer.shadowRadius = 8.0;
+        self.beadLayer.shadowOpacity = 0.92;
+        self.beadLayer.shadowRadius = 7.0;
         self.beadPauseMarkLayer.opacity = 0.0;
-        self.beadHaloLayer.opacity = 0.45;
     } else {
         self.beadLayer.opacity = 0.86;
         self.beadLayer.shadowOpacity = 0.42;
         self.beadLayer.shadowRadius = 3.0;
         self.beadPauseMarkLayer.opacity = 1.0;
-        self.beadHaloLayer.opacity = 0.0;
-    }
-}
-
-- (void)startBeadBreathingWithToken:(NSUInteger)token delayBeadScale:(BOOL)delayScale {
-    [self.beadHaloLayer removeAnimationForKey:@"pr.breathe"];
-    [self.beadLayer removeAnimationForKey:@"pr.beadBreathe"];
-
-    CABasicAnimation *haloScale = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-    haloScale.fromValue = @0.95;
-    haloScale.toValue = @1.72;
-
-    CABasicAnimation *haloOpacity = [CABasicAnimation animationWithKeyPath:@"opacity"];
-    haloOpacity.fromValue = @0.52;
-    haloOpacity.toValue = @0.10;
-
-    CAAnimationGroup *haloGroup = [CAAnimationGroup animation];
-    haloGroup.animations = @[haloScale, haloOpacity];
-    haloGroup.duration = 1.0;
-    haloGroup.autoreverses = YES;
-    haloGroup.repeatCount = HUGE_VALF;
-    haloGroup.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    haloGroup.removedOnCompletion = NO;
-    [self.beadHaloLayer addAnimation:haloGroup forKey:@"pr.breathe"];
-
-    void (^attachBeadScale)(void) = ^{
-        if (!self.isRunning || self.beadAnimToken != token) return;
-        CABasicAnimation *beadPulse = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-        beadPulse.fromValue = @1.0;
-        beadPulse.toValue = @1.14;
-        beadPulse.duration = 1.0;
-        beadPulse.autoreverses = YES;
-        beadPulse.repeatCount = HUGE_VALF;
-        beadPulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        beadPulse.removedOnCompletion = NO;
-        [self.beadLayer addAnimation:beadPulse forKey:@"pr.beadBreathe"];
-    };
-
-    if (delayScale) {
-        __weak typeof(self) weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.42 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            __strong typeof(weakSelf) s = weakSelf;
-            if (!s || !s.isRunning || s.beadAnimToken != token) return;
-            CABasicAnimation *beadPulse = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-            beadPulse.fromValue = @1.0;
-            beadPulse.toValue = @1.14;
-            beadPulse.duration = 1.0;
-            beadPulse.autoreverses = YES;
-            beadPulse.repeatCount = HUGE_VALF;
-            beadPulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-            beadPulse.removedOnCompletion = NO;
-            [s.beadLayer addAnimation:beadPulse forKey:@"pr.beadBreathe"];
-        });
-    } else {
-        attachBeadScale();
     }
 }
 
 - (void)animateBeadForRunning:(BOOL)running {
-    self.beadAnimToken += 1;
-    NSUInteger token = self.beadAnimToken;
-
-    [self.beadHaloLayer removeAnimationForKey:@"pr.breathe"];
-    [self.beadLayer removeAnimationForKey:@"pr.beadBreathe"];
     [self.beadLayer removeAnimationForKey:@"pr.pop"];
     [self.beadRippleLayer removeAnimationForKey:@"pr.ripple"];
 
     if (running) {
-        // Outward white shockwave ripple on Start
+        // One-shot outward white shockwave ripple on Start (settles still while running)
         CABasicAnimation *rScale = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
         rScale.fromValue = @0.95;
         rScale.toValue = @3.1;
@@ -395,7 +305,7 @@ static inline CGFloat PRDegToRad(CGFloat deg) {
         ripple.removedOnCompletion = YES;
         [self.beadRippleLayer addAnimation:ripple forKey:@"pr.ripple"];
 
-        // Energetic pop bounce on the white circle
+        // One-shot pop bounce on the white circle
         CAKeyframeAnimation *pop = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
         pop.values = @[@0.78, @1.52, @0.92, @1.10, @1.0];
         pop.keyTimes = @[@0.0, @0.32, @0.60, @0.82, @1.0];
@@ -415,10 +325,8 @@ static inline CGFloat PRDegToRad(CGFloat deg) {
         self.beadRippleLayer.opacity = 0.0;
         [self applySteadyBeadStateForRunning:YES];
         [CATransaction commit];
-
-        [self startBeadBreathingWithToken:token delayBeadScale:YES];
     } else {
-        // Inward contracting white ripple on Pause (distinct opposite motion)
+        // One-shot inward contracting white ripple on Pause (distinct opposite motion)
         CABasicAnimation *rScale = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
         rScale.fromValue = @2.7;
         rScale.toValue = @0.82;
@@ -438,7 +346,7 @@ static inline CGFloat PRDegToRad(CGFloat deg) {
         ripple.removedOnCompletion = YES;
         [self.beadRippleLayer addAnimation:ripple forKey:@"pr.ripple"];
 
-        // Squeeze-and-settle motion on Pause
+        // One-shot squeeze-and-settle motion on Pause
         CAKeyframeAnimation *settle = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
         settle.values = @[@1.14, @0.70, @1.04, @1.0];
         settle.keyTimes = @[@0.0, @0.36, @0.72, @1.0];
@@ -452,13 +360,6 @@ static inline CGFloat PRDegToRad(CGFloat deg) {
         barsIn.toValue = @1.0;
         barsIn.duration = 0.22;
         [self.beadPauseMarkLayer addAnimation:barsIn forKey:@"pr.bars"];
-
-        CABasicAnimation *haloOut = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        CALayer *haloPres = (CALayer *)self.beadHaloLayer.presentationLayer;
-        haloOut.fromValue = @(haloPres ? haloPres.opacity : self.beadHaloLayer.opacity);
-        haloOut.toValue = @0.0;
-        haloOut.duration = 0.18;
-        [self.beadHaloLayer addAnimation:haloOut forKey:@"pr.haloOut"];
 
         [CATransaction begin];
         [CATransaction setDisableActions:YES];

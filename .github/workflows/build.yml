@@ -143,11 +143,9 @@ jobs:
           Floating transparent segmented Pomodoro timer tweak for **jailbroken iOS / iPadOS (Dopamine rootless, \`iphoneos-arm64\`, iOS 15.0–17.2+)**.
 
           ### What's New in ${GITHUB_REF_NAME}
-          - **Hold Home Button 3s to Show/Hide Ring:** Press and hold the Home button for 3 seconds anywhere while the screen is on to smoothly fade/scale the floating ring in or out (without firing Go Home, and preserving normal tap, double-click app switcher, screenshot, and short hold-for-Siri). Toggleable via **Controls → Hold Home Button 3s to Show / Hide** and **Settings → PomodoroRing**.
-          - **Animated Start / Pause White Circle:** Moved the live bead dot to GPU-accelerated \`CAShapeLayer\` layers with distinct animations so you always know the timer state even with center text turned off:
-            - **Start:** Outward white ripple shockwave, bouncy pop, and continuous gentle breathing halo/pulse while running.
-            - **Pause:** Inward contracting white ripple, squeeze-and-settle motion, softer dimmed glow, and crisp internal \`⏸\` pause bars.
-          - Built on **macOS (\`macos-26-intel\`) with Apple's Xcode clang** for native iOS 14+ PAC \`arm64e\` ABI compatibility.
+          - **One-Shot Start / Pause Animation Only:** Removed the continuous pulsing/breathing white halo while running so the white circle stays completely still and distraction-free during focus sessions — animating only on **Start** (outward ripple + quick pop) and **Pause** (inward ripple + squeeze + crisp internal \`⏸\` bars).
+          - **Double-Tap for Today's Completed Sessions:** Double-tapping the ring now shows or hides a frosted pill badge right below the ring displaying today's completed study sessions and total study time (persisted across resprings, auto-resetting at local midnight). Long-press the ring to open the live editor.
+          - Still includes **Hold Home Button 3s to Show/Hide Ring** and native Apple Xcode \`clang\` \`arm64e\` PAC ABI build.
 
           ### Install
           1. Download \`${DEB_NAME}\`.

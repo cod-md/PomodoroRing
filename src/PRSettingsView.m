@@ -810,7 +810,7 @@
              onChange:^(BOOL on) { weakSelf.config.homeHoldToggleEnabled = on; [weakSelf notifyChange]; }];
 
     UILabel *hint = [[UILabel alloc] init];
-    hint.text = @"Tip: Hold the Home button for 3s to show or hide the ring anytime. When Ghost Mode is ON, re-disable it in Settings → PomodoroRing.";
+    hint.text = @"Tip: Tap = Start/Pause · Double-tap = Today's sessions · Long-press = Editor · Hold Home 3s = Show/Hide. When Ghost Mode is ON, disable it in Settings → PomodoroRing.";
     hint.textColor = [UIColor colorWithWhite:1.0 alpha:0.65];
     hint.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
     hint.numberOfLines = 0;

@@ -4,6 +4,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSString * const kPRPrefsPath;
+FOUNDATION_EXPORT NSString * const kPRStatsPath;
 FOUNDATION_EXPORT NSString * const kPRReloadNotification;
 FOUNDATION_EXPORT NSString * const kPROpenEditorNotification;
 FOUNDATION_EXPORT NSString * const kPRResetPositionNotification;
@@ -72,6 +73,17 @@ typedef NS_ENUM(NSInteger, PRPhase) {
 - (NSArray<NSNumber *> *)segmentFractions; // sums to 1.0, matches self.segments order
 - (double)totalStudyMinutes;
 - (double)totalBreakMinutes;
+@end
+
+@interface PRSessionStats : NSObject
+@property (nonatomic, copy) NSString *dateString;
+@property (nonatomic, assign) NSInteger completedCount;
+@property (nonatomic, assign) double totalStudyMinutes;
+
++ (instancetype)loadToday;
+- (void)refreshForTodayIfNeeded;
+- (void)recordCompletedStudyMinutes:(double)minutes;
+- (NSString *)formattedBadgeText;
 @end
 
 UIColor *PRColorFromHex(NSString *hexString, CGFloat alpha);
