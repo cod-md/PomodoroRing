@@ -1,0 +1,76 @@
+name: Build PomodoroRing (Rootless)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Rootless .deb (Dopamine iOS/iPadOS 15-17.2+)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Install Build Tools (ldid, dpkg)
+        run: brew install ldid dpkg
+
+      - name: Install Theos & iOS 16.5 Patched SDK
+        run: |
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          curl -fsSL https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz -o /tmp/sdk.tar.xz
+          mkdir -p "$HOME/theos/sdks"
+          tar -xf /tmp/sdk.tar.xz -C "$HOME/theos/sdks"
+          rm -f /tmp/sdk.tar.xz
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+
+      - name: Build Rootless Package (.deb)
+        run: |
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless TARGET=iphone:clang:16.5:15.0
+          ls -lh packages/
+
+      - name: Upload .deb Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PomodoroRing-rootless-deb
+          path: packages/*.deb
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          DEB_FILE=$(ls packages/*.deb | head -n 1)
+          DEB_NAME=$(basename "$DEB_FILE")
+          SHA=$(shasum -a 256 "$DEB_FILE" | awk '{print $1}')
+          cat <<EOF > release-notes.md
+          ## PomodoroRing ${GITHUB_REF_NAME}
+
+          Floating transparent segmented Pomodoro timer tweak for **jailbroken iOS / iPadOS (Dopamine rootless, \`iphoneos-arm64\`, iOS 15.0–17.2+)**.
+
+          ### Install
+          1. Download \`${DEB_NAME}\`.
+          2. Install via **Sileo** or **Zebra** (requires **ElleKit** and **PreferenceLoader**).
+          3. Respring, then double-tap the floating circle (or open **Settings → PomodoroRing**) to customize.
+
+          ### Checksum
+          - **File:** \`${DEB_NAME}\`
+          - **SHA-256:** \`${SHA}\`
+          EOF
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" "$DEB_FILE" --clobber
+            gh release edit "${GITHUB_REF_NAME}" --title "PomodoroRing ${GITHUB_REF_NAME}" --notes-file release-notes.md
+          else
+            gh release create "${GITHUB_REF_NAME}" "$DEB_FILE" \
+              --title "PomodoroRing ${GITHUB_REF_NAME}" \
+              --notes-file release-notes.md
+          fi
