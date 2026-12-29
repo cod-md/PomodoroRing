@@ -47,6 +47,7 @@ typedef NS_ENUM(NSInteger, PRPhase) {
 @property (nonatomic, assign) BOOL showStudyBreakSplit;
 @property (nonatomic, assign) BOOL soundEnabled;
 @property (nonatomic, assign) BOOL hapticEnabled;
+@property (nonatomic, assign) BOOL homeHoldToggleEnabled;
 @property (nonatomic, assign) PRCenterTextMode centerTextMode;
 
 @property (nonatomic, assign) CGFloat overallOpacity;   // 0.05 .. 1.0

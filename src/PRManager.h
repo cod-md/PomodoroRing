@@ -11,6 +11,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)openSettingsPanel;
 - (void)closeSettingsPanel;
 - (void)resetCirclePosition;
+- (void)toggleRingVisibility;
+- (BOOL)isHomeHoldToggleEnabled;
 
 @end
 

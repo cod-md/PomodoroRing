@@ -152,6 +152,7 @@ NSString *PRFormatDuration(NSTimeInterval seconds) {
     cfg.showStudyBreakSplit = YES;
     cfg.soundEnabled = YES;
     cfg.hapticEnabled = YES;
+    cfg.homeHoldToggleEnabled = YES;
     cfg.centerTextMode = PRCenterTextModeTimeAndPhase;
 
     cfg.overallOpacity = 0.58;
@@ -231,6 +232,7 @@ NSString *PRFormatDuration(NSTimeInterval seconds) {
     copy.showStudyBreakSplit = self.showStudyBreakSplit;
     copy.soundEnabled = self.soundEnabled;
     copy.hapticEnabled = self.hapticEnabled;
+    copy.homeHoldToggleEnabled = self.homeHoldToggleEnabled;
     copy.centerTextMode = self.centerTextMode;
     copy.overallOpacity = self.overallOpacity;
     copy.fillOpacity = self.fillOpacity;
@@ -256,6 +258,7 @@ NSString *PRFormatDuration(NSTimeInterval seconds) {
         @"showStudyBreakSplit": @(self.showStudyBreakSplit),
         @"soundEnabled": @(self.soundEnabled),
         @"hapticEnabled": @(self.hapticEnabled),
+        @"homeHoldToggleEnabled": @(self.homeHoldToggleEnabled),
         @"centerTextMode": @(self.centerTextMode),
         @"overallOpacity": @(self.overallOpacity),
         @"fillOpacity": @(self.fillOpacity),
@@ -279,6 +282,7 @@ NSString *PRFormatDuration(NSTimeInterval seconds) {
     if (dict[@"showStudyBreakSplit"]) cfg.showStudyBreakSplit = [dict[@"showStudyBreakSplit"] boolValue];
     if (dict[@"soundEnabled"]) cfg.soundEnabled = [dict[@"soundEnabled"] boolValue];
     if (dict[@"hapticEnabled"]) cfg.hapticEnabled = [dict[@"hapticEnabled"] boolValue];
+    if (dict[@"homeHoldToggleEnabled"]) cfg.homeHoldToggleEnabled = [dict[@"homeHoldToggleEnabled"] boolValue];
     if (dict[@"centerTextMode"]) cfg.centerTextMode = (PRCenterTextMode)[dict[@"centerTextMode"] integerValue];
 
     if (dict[@"overallOpacity"]) cfg.overallOpacity = [dict[@"overallOpacity"] doubleValue];

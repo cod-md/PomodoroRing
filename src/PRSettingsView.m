@@ -806,9 +806,11 @@
              onChange:^(BOOL on) { weakSelf.config.hapticEnabled = on; [weakSelf notifyChange]; }];
     [self addSwitchTo:optsCard title:@"Touch Pass-Through (Apple Pencil Ghost Mode)" on:self.config.touchThrough
              onChange:^(BOOL on) { weakSelf.config.touchThrough = on; [weakSelf notifyChange]; }];
+    [self addSwitchTo:optsCard title:@"Hold Home Button 3s to Show / Hide" on:self.config.homeHoldToggleEnabled
+             onChange:^(BOOL on) { weakSelf.config.homeHoldToggleEnabled = on; [weakSelf notifyChange]; }];
 
     UILabel *hint = [[UILabel alloc] init];
-    hint.text = @"Tip: When Ghost Mode is ON or the circle is hidden, re-enable it anytime in Settings → PomodoroRing.";
+    hint.text = @"Tip: Hold the Home button for 3s to show or hide the ring anytime. When Ghost Mode is ON, re-disable it in Settings → PomodoroRing.";
     hint.textColor = [UIColor colorWithWhite:1.0 alpha:0.65];
     hint.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
     hint.numberOfLines = 0;

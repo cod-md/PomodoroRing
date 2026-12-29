@@ -76,6 +76,8 @@
 @property (nonatomic, assign) int openNotifyToken;
 @property (nonatomic, assign) int resetPosNotifyToken;
 @property (nonatomic, assign) BOOL started;
+@property (nonatomic, assign) BOOL isAnimatingVisibility;
+@property (nonatomic, assign) NSUInteger visibilityAnimToken;
 @end
 
 @implementation PRManager
@@ -264,7 +266,9 @@
         self.window.ringTouchThrough = self.config.touchThrough;
     }
     if (self.ringView) {
-        self.ringView.hidden = !self.config.enabled;
+        if (!self.isAnimatingVisibility) {
+            self.ringView.hidden = !self.config.enabled;
+        }
         self.ringView.config = self.config;
         self.ringView.activeSegmentIndex = self.activeSegmentIndex;
         self.ringView.activePhase = self.activePhase;
@@ -277,7 +281,11 @@
         if (self.ringView.superview) {
             [self layoutRingAndPanelInSize:self.ringView.superview.bounds.size];
         }
-        [self.ringView refreshDisplay];
+        if (!self.isAnimatingVisibility) {
+            [self.ringView refreshDisplay];
+        } else {
+            [self.ringView setNeedsDisplay];
+        }
     }
 }
 
@@ -482,6 +490,74 @@
     self.config.centerYRatio = 0.24;
     [self.config saveToDisk];
     [self applyConfigToViews];
+}
+
+- (BOOL)isHomeHoldToggleEnabled {
+    return self.config ? self.config.homeHoldToggleEnabled : NO;
+}
+
+- (void)toggleRingVisibility {
+    BOOL shouldShow = !self.config.enabled;
+    self.config.enabled = shouldShow;
+    [self.config saveToDisk];
+
+    if (self.config.hapticEnabled) {
+        UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+        [gen impactOccurred];
+    }
+
+    if (!shouldShow && self.settingsView && !self.settingsView.hidden) {
+        [self closeSettingsPanel];
+    }
+
+    if (shouldShow) {
+        [self attachToActiveSceneIfNeeded];
+    }
+    if (!self.ringView) {
+        return;
+    }
+
+    self.visibilityAnimToken += 1;
+    NSUInteger token = self.visibilityAnimToken;
+    self.isAnimatingVisibility = YES;
+    [self applyConfigToViews];
+
+    PRRingView *ring = self.ringView;
+    CGFloat targetAlpha = self.config.overallOpacity;
+
+    if (shouldShow) {
+        ring.hidden = NO;
+        ring.alpha = 0.0;
+        ring.transform = CGAffineTransformMakeScale(0.68, 0.68);
+        [UIView animateWithDuration:0.30
+                              delay:0.0
+             usingSpringWithDamping:0.74
+              initialSpringVelocity:0.6
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            ring.alpha = targetAlpha;
+            ring.transform = CGAffineTransformIdentity;
+        } completion:^(BOOL finished) {
+            if (self.visibilityAnimToken != token) return;
+            self.isAnimatingVisibility = NO;
+            [ring refreshDisplay];
+        }];
+    } else {
+        ring.hidden = NO;
+        [UIView animateWithDuration:0.22
+                              delay:0.0
+                            options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            ring.alpha = 0.0;
+            ring.transform = CGAffineTransformMakeScale(0.68, 0.68);
+        } completion:^(BOOL finished) {
+            if (self.visibilityAnimToken != token) return;
+            self.isAnimatingVisibility = NO;
+            ring.hidden = YES;
+            ring.transform = CGAffineTransformIdentity;
+            ring.alpha = targetAlpha;
+        }];
+    }
 }
 
 #pragma mark - PRSettingsViewDelegate

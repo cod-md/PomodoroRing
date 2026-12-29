@@ -10,7 +10,7 @@
 			<key>label</key>
 			<string>Floating Timer</string>
 			<key>footerText</key>
-			<string>Double-tap the floating circle anytime to open the live editor (customize parts, colors, sizes, rotation, transparency, and study/break durations).</string>
+			<string>Double-tap the floating circle anytime to open the live editor (customize parts, colors, sizes, rotation, transparency, and study/break durations). Press and hold the Home button for 3 seconds to show or hide the ring.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -31,6 +31,16 @@
 			<string>touchThrough</string>
 			<key>label</key>
 			<string>Touch Pass-Through (Ghost Mode)</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>homeHoldToggleEnabled</string>
+			<key>label</key>
+			<string>Hold Home Button 3s to Show/Hide</string>
 		</dict>
 		<dict>
 			<key>cell</key>
