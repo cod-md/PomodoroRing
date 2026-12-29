@@ -14,22 +14,27 @@ permissions:
 jobs:
   build:
     name: Build Rootless .deb (Dopamine iOS/iPadOS 15-17.2+)
-    runs-on: macos-latest
+    runs-on: ubuntu-22.04
 
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Install Build Tools (ldid, dpkg)
-        run: brew install ldid dpkg
+      - name: Install Linux Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential fakeroot rsync curl perl git libxml2 libtinfo5 dpkg xz-utils zstd
 
-      - name: Install Theos & iOS 16.5 Patched SDK
+      - name: Install Theos, Linux iOS Toolchain & iOS 16.5 SDK
         run: |
           git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
-          curl -fsSL https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz -o /tmp/sdk.tar.xz
-          mkdir -p "$HOME/theos/sdks"
-          tar -xf /tmp/sdk.tar.xz -C "$HOME/theos/sdks"
-          rm -f /tmp/sdk.tar.xz
+          mkdir -p "$HOME/theos/toolchain" "$HOME/theos/sdks"
+          curl -fsSL "https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz" \
+            | tar -xJf - -C "$HOME/theos/toolchain"
+          curl -fsSL "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz" \
+            | tar -xJf - -C "$HOME/theos/sdks"
+          ls -la "$HOME/theos/toolchain/linux/iphone/bin" | head -n 20
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
 
       - name: Build Rootless Package (.deb)
@@ -51,7 +56,7 @@ jobs:
         run: |
           DEB_FILE=$(ls packages/*.deb | head -n 1)
           DEB_NAME=$(basename "$DEB_FILE")
-          SHA=$(shasum -a 256 "$DEB_FILE" | awk '{print $1}')
+          SHA=$(sha256sum "$DEB_FILE" | awk '{print $1}')
           cat <<EOF > release-notes.md
           ## PomodoroRing ${GITHUB_REF_NAME}
 
