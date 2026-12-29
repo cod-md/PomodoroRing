@@ -41,6 +41,23 @@ typedef NS_ENUM(NSInteger, PRPhase) {
                    customWeight:(double)customWeight;
 @end
 
+@interface PRRingPreset : NSObject <NSCopying>
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, assign) BOOL showStudyBreakSplit;
+@property (nonatomic, assign) PRCenterTextMode centerTextMode;
+@property (nonatomic, assign) CGFloat overallOpacity;
+@property (nonatomic, assign) CGFloat fillOpacity;
+@property (nonatomic, assign) CGFloat diameter;
+@property (nonatomic, assign) CGFloat ringThickness;
+@property (nonatomic, assign) CGFloat startAngleDeg;
+@property (nonatomic, assign) CGFloat gapDegrees;
+@property (nonatomic, strong) NSMutableArray<PRSegment *> *segments;
+
++ (instancetype)defaultSecondaryPreset;
+- (NSDictionary *)toDictionary;
++ (instancetype)fromDictionary:(NSDictionary *)dict fallbackName:(NSString *)fallbackName;
+@end
+
 @interface PRConfig : NSObject <NSCopying>
 @property (nonatomic, assign) BOOL enabled;
 @property (nonatomic, assign) BOOL touchThrough;
@@ -63,6 +80,8 @@ typedef NS_ENUM(NSInteger, PRPhase) {
 @property (nonatomic, assign) CGFloat centerYRatio;
 
 @property (nonatomic, strong) NSMutableArray<PRSegment *> *segments;
+@property (nonatomic, assign) NSInteger activePresetIndex; // 0 or 1
+@property (nonatomic, strong) NSMutableArray<PRRingPreset *> *presets;
 
 + (instancetype)defaultConfig;
 + (instancetype)loadFromDisk;
@@ -70,6 +89,12 @@ typedef NS_ENUM(NSInteger, PRPhase) {
 - (NSDictionary *)toDictionary;
 + (instancetype)fromDictionary:(NSDictionary *)dict;
 - (void)normalize;
+- (void)ensureTwoPresets;
+- (void)captureActivePresetFromCurrentFields;
+- (void)applyPresetAtIndex:(NSInteger)index;
+- (void)switchToPresetIndex:(NSInteger)index;
+- (void)copyActivePresetToOtherPreset;
+- (PRRingPreset *)activePreset;
 - (NSArray<NSNumber *> *)segmentFractions; // sums to 1.0, matches self.segments order
 - (double)totalStudyMinutes;
 - (double)totalBreakMinutes;

@@ -570,11 +570,20 @@
 #pragma mark - Public Actions
 
 - (void)reloadConfigFromDisk {
-    self.config = [PRConfig loadFromDisk];
-    if (!self.isRunning) {
-        [self loadPhaseDurationForCurrentState];
+    NSInteger prevPresetIdx = self.config.activePresetIndex;
+    PRConfig *fresh = [PRConfig loadFromDisk];
+    if (fresh.activePresetIndex != prevPresetIdx) {
+        [fresh applyPresetAtIndex:fresh.activePresetIndex];
+        [fresh saveToDisk];
+        self.config = fresh;
+        [self resetTimer];
+    } else {
+        self.config = fresh;
+        if (!self.isRunning) {
+            [self loadPhaseDurationForCurrentState];
+        }
+        [self applyConfigToViews];
     }
-    [self applyConfigToViews];
     if (self.settingsView && !self.settingsView.hidden) {
         self.settingsView.config = self.config;
         [self.settingsView reloadUI];
@@ -736,6 +745,23 @@
         self.settingsView.config = self.config;
         [self.settingsView reloadUI];
     }
+}
+
+- (void)settingsDidSelectPresetAtIndex:(NSInteger)index {
+    [self.config switchToPresetIndex:index];
+    [self.config saveToDisk];
+    [self playHapticLight];
+    [self resetTimer];
+    if (self.settingsView) {
+        self.settingsView.config = self.config;
+        [self.settingsView reloadUI];
+    }
+}
+
+- (void)settingsDidCopyPresetToOther {
+    [self.config copyActivePresetToOtherPreset];
+    [self.config saveToDisk];
+    [self playHapticLight];
 }
 
 - (BOOL)settingsIsTimerRunning {

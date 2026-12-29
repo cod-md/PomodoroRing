@@ -143,6 +143,96 @@ NSString *PRFormatDuration(NSTimeInterval seconds) {
 
 @end
 
+@implementation PRRingPreset
+
++ (instancetype)defaultSecondaryPreset {
+    PRRingPreset *p = [[PRRingPreset alloc] init];
+    p.name = @"Preset 2";
+    p.showStudyBreakSplit = YES;
+    p.centerTextMode = PRCenterTextModeNone;
+    p.overallOpacity = 0.62;
+    p.fillOpacity = 0.10;
+    p.diameter = 152.0;
+    p.ringThickness = 18.0;
+    p.startAngleDeg = 0.0;
+    p.gapDegrees = 3.0;
+    p.segments = [NSMutableArray arrayWithObjects:
+                  [PRSegment segmentWithName:@"Block 1" colorHex:@"#0A84FF" studyMinutes:50 breakMinutes:10 customWeight:0],
+                  [PRSegment segmentWithName:@"Block 2" colorHex:@"#34C759" studyMinutes:50 breakMinutes:10 customWeight:0],
+                  nil];
+    return p;
+}
+
+- (id)copyWithZone:(NSZone *)zone {
+    PRRingPreset *copy = [[PRRingPreset allocWithZone:zone] init];
+    copy.name = [self.name copy];
+    copy.showStudyBreakSplit = self.showStudyBreakSplit;
+    copy.centerTextMode = self.centerTextMode;
+    copy.overallOpacity = self.overallOpacity;
+    copy.fillOpacity = self.fillOpacity;
+    copy.diameter = self.diameter;
+    copy.ringThickness = self.ringThickness;
+    copy.startAngleDeg = self.startAngleDeg;
+    copy.gapDegrees = self.gapDegrees;
+    copy.segments = [[NSMutableArray alloc] initWithArray:self.segments copyItems:YES];
+    return copy;
+}
+
+- (NSDictionary *)toDictionary {
+    NSMutableArray *segs = [NSMutableArray arrayWithCapacity:self.segments.count];
+    for (PRSegment *s in self.segments) {
+        [segs addObject:[s toDictionary]];
+    }
+    return @{
+        @"name": self.name.length > 0 ? self.name : @"Preset",
+        @"showStudyBreakSplit": @(self.showStudyBreakSplit),
+        @"centerTextMode": @(self.centerTextMode),
+        @"overallOpacity": @(self.overallOpacity),
+        @"fillOpacity": @(self.fillOpacity),
+        @"diameter": @(self.diameter),
+        @"ringThickness": @(self.ringThickness),
+        @"startAngleDeg": @(self.startAngleDeg),
+        @"gapDegrees": @(self.gapDegrees),
+        @"segments": segs,
+    };
+}
+
++ (instancetype)fromDictionary:(NSDictionary *)dict fallbackName:(NSString *)fallbackName {
+    PRRingPreset *p = [PRRingPreset defaultSecondaryPreset];
+    p.name = fallbackName.length > 0 ? fallbackName : @"Preset";
+    if (![dict isKindOfClass:[NSDictionary class]]) return p;
+
+    if ([dict[@"name"] isKindOfClass:[NSString class]] && [dict[@"name"] length] > 0) {
+        p.name = dict[@"name"];
+    }
+    if (dict[@"showStudyBreakSplit"]) p.showStudyBreakSplit = [dict[@"showStudyBreakSplit"] boolValue];
+    if (dict[@"centerTextMode"]) p.centerTextMode = (PRCenterTextMode)[dict[@"centerTextMode"] integerValue];
+    if (dict[@"overallOpacity"]) p.overallOpacity = PRClampDouble([dict[@"overallOpacity"] doubleValue], 0.05, 1.0);
+    if (dict[@"fillOpacity"]) p.fillOpacity = PRClampDouble([dict[@"fillOpacity"] doubleValue], 0.0, 0.70);
+    if (dict[@"diameter"]) p.diameter = PRClampDouble([dict[@"diameter"] doubleValue], 72.0, 340.0);
+    if (dict[@"ringThickness"]) p.ringThickness = PRClampDouble([dict[@"ringThickness"] doubleValue], 4.0, MIN(44.0, p.diameter * 0.42));
+    if (dict[@"startAngleDeg"]) {
+        double ang = fmod([dict[@"startAngleDeg"] doubleValue], 360.0);
+        if (ang < 0) ang += 360.0;
+        p.startAngleDeg = ang;
+    }
+    if (dict[@"gapDegrees"]) p.gapDegrees = PRClampDouble([dict[@"gapDegrees"] doubleValue], 0.0, 12.0);
+    if ([dict[@"segments"] isKindOfClass:[NSArray class]]) {
+        NSMutableArray<PRSegment *> *parsed = [NSMutableArray array];
+        for (id item in dict[@"segments"]) {
+            if ([item isKindOfClass:[NSDictionary class]]) {
+                [parsed addObject:[PRSegment fromDictionary:(NSDictionary *)item]];
+            }
+        }
+        if (parsed.count > 0) {
+            p.segments = parsed;
+        }
+    }
+    return p;
+}
+
+@end
+
 @implementation PRConfig
 
 + (instancetype)defaultConfig {
@@ -172,6 +262,9 @@ NSString *PRFormatDuration(NSTimeInterval seconds) {
                     [PRSegment segmentWithName:@"Focus 3" colorHex:@"#FFE66D" studyMinutes:25 breakMinutes:5 customWeight:0],
                     [PRSegment segmentWithName:@"Deep" colorHex:@"#7C5CFC" studyMinutes:45 breakMinutes:15 customWeight:0],
                     nil];
+    cfg.activePresetIndex = 0;
+    cfg.presets = [NSMutableArray array];
+    [cfg ensureTwoPresets];
     return cfg;
 }
 
@@ -197,6 +290,87 @@ NSString *PRFormatDuration(NSTimeInterval seconds) {
         seg.breakMinutes = PRClampDouble(seg.breakMinutes, 0.0, 120.0);
         seg.customWeight = PRClampDouble(seg.customWeight, 0.0, 1000.0);
     }
+    self.activePresetIndex = (self.activePresetIndex == 1) ? 1 : 0;
+}
+
+- (PRRingPreset *)snapshotPresetNamed:(NSString *)name {
+    PRRingPreset *p = [[PRRingPreset alloc] init];
+    p.name = name.length > 0 ? name : @"Preset";
+    p.showStudyBreakSplit = self.showStudyBreakSplit;
+    p.centerTextMode = self.centerTextMode;
+    p.overallOpacity = self.overallOpacity;
+    p.fillOpacity = self.fillOpacity;
+    p.diameter = self.diameter;
+    p.ringThickness = self.ringThickness;
+    p.startAngleDeg = self.startAngleDeg;
+    p.gapDegrees = self.gapDegrees;
+    p.segments = [[NSMutableArray alloc] initWithArray:self.segments copyItems:YES];
+    return p;
+}
+
+- (void)ensureTwoPresets {
+    if (!self.presets) {
+        self.presets = [NSMutableArray array];
+    }
+    if (self.presets.count == 0) {
+        // Migrate existing customized ring directly into Preset 1
+        [self.presets addObject:[self snapshotPresetNamed:@"Preset 1"]];
+    }
+    if (self.presets.count == 1) {
+        [self.presets addObject:[PRRingPreset defaultSecondaryPreset]];
+    }
+    while (self.presets.count > 2) {
+        [self.presets removeLastObject];
+    }
+    if (self.presets[0].name.length == 0) self.presets[0].name = @"Preset 1";
+    if (self.presets[1].name.length == 0) self.presets[1].name = @"Preset 2";
+    self.activePresetIndex = (self.activePresetIndex == 1) ? 1 : 0;
+}
+
+- (PRRingPreset *)activePreset {
+    [self ensureTwoPresets];
+    return self.presets[self.activePresetIndex];
+}
+
+- (void)captureActivePresetFromCurrentFields {
+    [self normalize];
+    [self ensureTwoPresets];
+    NSString *existingName = self.presets[self.activePresetIndex].name;
+    self.presets[self.activePresetIndex] = [self snapshotPresetNamed:existingName];
+}
+
+- (void)applyPresetAtIndex:(NSInteger)index {
+    [self ensureTwoPresets];
+    NSInteger target = (index == 1) ? 1 : 0;
+    PRRingPreset *p = self.presets[target];
+    self.activePresetIndex = target;
+    self.showStudyBreakSplit = p.showStudyBreakSplit;
+    self.centerTextMode = p.centerTextMode;
+    self.overallOpacity = p.overallOpacity;
+    self.fillOpacity = p.fillOpacity;
+    self.diameter = p.diameter;
+    self.ringThickness = p.ringThickness;
+    self.startAngleDeg = p.startAngleDeg;
+    self.gapDegrees = p.gapDegrees;
+    self.segments = [[NSMutableArray alloc] initWithArray:p.segments copyItems:YES];
+    [self normalize];
+}
+
+- (void)switchToPresetIndex:(NSInteger)index {
+    [self ensureTwoPresets];
+    NSInteger target = (index == 1) ? 1 : 0;
+    if (target == self.activePresetIndex) return;
+    [self captureActivePresetFromCurrentFields];
+    [self applyPresetAtIndex:target];
+}
+
+- (void)copyActivePresetToOtherPreset {
+    [self captureActivePresetFromCurrentFields];
+    NSInteger otherIdx = (self.activePresetIndex == 0) ? 1 : 0;
+    NSString *otherName = self.presets[otherIdx].name;
+    PRRingPreset *dup = [self.presets[self.activePresetIndex] copy];
+    dup.name = otherName.length > 0 ? otherName : (otherIdx == 0 ? @"Preset 1" : @"Preset 2");
+    self.presets[otherIdx] = dup;
 }
 
 - (NSArray<NSNumber *> *)segmentFractions {
@@ -244,13 +418,20 @@ NSString *PRFormatDuration(NSTimeInterval seconds) {
     copy.centerXRatio = self.centerXRatio;
     copy.centerYRatio = self.centerYRatio;
     copy.segments = [[NSMutableArray alloc] initWithArray:self.segments copyItems:YES];
+    copy.activePresetIndex = self.activePresetIndex;
+    copy.presets = [[NSMutableArray alloc] initWithArray:self.presets copyItems:YES];
     return copy;
 }
 
 - (NSDictionary *)toDictionary {
+    [self ensureTwoPresets];
     NSMutableArray *segs = [NSMutableArray arrayWithCapacity:self.segments.count];
     for (PRSegment *s in self.segments) {
         [segs addObject:[s toDictionary]];
+    }
+    NSMutableArray *presetDicts = [NSMutableArray arrayWithCapacity:self.presets.count];
+    for (PRRingPreset *p in self.presets) {
+        [presetDicts addObject:[p toDictionary]];
     }
     return @{
         @"enabled": @(self.enabled),
@@ -270,6 +451,8 @@ NSString *PRFormatDuration(NSTimeInterval seconds) {
         @"centerXRatio": @(self.centerXRatio),
         @"centerYRatio": @(self.centerYRatio),
         @"segments": segs,
+        @"activePresetIndex": @(self.activePresetIndex),
+        @"presets": presetDicts,
     };
 }
 
@@ -306,7 +489,25 @@ NSString *PRFormatDuration(NSTimeInterval seconds) {
             cfg.segments = parsed;
         }
     }
+
+    if (dict[@"activePresetIndex"]) {
+        cfg.activePresetIndex = ([dict[@"activePresetIndex"] integerValue] == 1) ? 1 : 0;
+    }
+
+    cfg.presets = [NSMutableArray array];
+    if ([dict[@"presets"] isKindOfClass:[NSArray class]]) {
+        NSArray *arr = (NSArray *)dict[@"presets"];
+        for (NSInteger i = 0; i < (NSInteger)arr.count && i < 2; i++) {
+            id item = arr[i];
+            NSString *fallback = (i == 0) ? @"Preset 1" : @"Preset 2";
+            if ([item isKindOfClass:[NSDictionary class]]) {
+                [cfg.presets addObject:[PRRingPreset fromDictionary:(NSDictionary *)item fallbackName:fallback]];
+            }
+        }
+    }
+
     [cfg normalize];
+    [cfg ensureTwoPresets];
     return cfg;
 }
 
@@ -325,6 +526,8 @@ NSString *PRFormatDuration(NSTimeInterval seconds) {
 
 - (BOOL)saveToDisk {
     [self normalize];
+    [self ensureTwoPresets];
+    [self captureActivePresetFromCurrentFields];
     NSString *dir = [kPRPrefsPath stringByDeletingLastPathComponent];
     NSFileManager *fm = [NSFileManager defaultManager];
     if (![fm fileExistsAtPath:dir]) {

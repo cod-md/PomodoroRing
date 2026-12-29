@@ -12,6 +12,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)settingsDidRequestResetPosition;
 - (void)settingsDidRequestHideCircle;
 - (void)settingsDidRequestResetDefaults;
+- (void)settingsDidSelectPresetAtIndex:(NSInteger)index;
+- (void)settingsDidCopyPresetToOther;
 - (BOOL)settingsIsTimerRunning;
 @end
 

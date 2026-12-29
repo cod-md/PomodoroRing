@@ -143,7 +143,8 @@ jobs:
           Floating transparent segmented Pomodoro timer tweak for **jailbroken iOS / iPadOS (Dopamine rootless, \`iphoneos-arm64\`, iOS 15.0–17.2+)**.
 
           ### What's New in ${GITHUB_REF_NAME}
-          - **2s Home Button Hold:** Reduced the Home button hold duration from **3s to 2s** to show or hide the floating ring (and lowered the short Siri hold cutoff to 1.2s so aiming for 2s doesn't accidentally trigger Siri).
+          - **2 Switchable Presets:** Save two complete circle setups (parts, colors, study/break times, weights, size, thickness, transparency, rotation, gap, and center readout). Switch effortlessly with the **pinned Preset 1 / Preset 2 bar** at the top of every tab in the live editor or in **Settings → PomodoroRing**. Rename presets or copy one preset to the other in **Controls**. Upgrading preserves your existing ring inside **Preset 1**.
+          - **2s Home Button Hold:** Includes the shorter **2-second** Home button hold (with 1.2s Siri cutoff) to show or hide the ring.
           - Keeps the **one-shot Start / Pause animation**, **double-tap daily completed sessions badge**, and native Apple Xcode \`clang\` \`arm64e\` PAC ABI build.
 
           ### Install

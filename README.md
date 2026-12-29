@@ -13,7 +13,8 @@ A floating, **transparent, segmented Pomodoro timer** tweak for **jailbroken iOS
   - Adjust **gap between parts**, **circle size** (`72–340 pt`), and **ring thickness** (`4–44 pt`).
   - Visually splits each part into **Study** (full color) and **Break** (softer tint) arcs with a live glowing progress bead.
 - **Apple Pencil–friendly Touch Pass-Through (Ghost Mode):** let touches and handwriting pass right through the circle while keeping it visible on screen.
-- **Live Glassmorphic Editor:** double-tap (or long-press) the circle to customize everything live in real time — plus a **Settings → PomodoroRing** panel so you can always show/hide the circle or turn off Ghost Mode.
+- **2 Instant Presets:** Save two complete circle layouts (parts, colors, sizes, opacity, rotation, times, and center readout) and switch between **Preset 1 / Preset 2** right from the pinned switcher at the top of the live editor or in **Settings → PomodoroRing**. Rename presets or copy one preset to the other under **Controls**.
+- **Live Glassmorphic Editor:** long-press the circle to customize everything live in real time — plus a **Settings → PomodoroRing** panel so you can switch presets, show/hide the circle, or turn off Ghost Mode.
 - **Drift-free timer** with optional sound chime, haptics, and auto-looping.
 
 ## Gestures

@@ -35,6 +35,7 @@
 
 @interface PRSettingsView () <UITextFieldDelegate>
 @property (nonatomic, strong) UIVisualEffectView *blurView;
+@property (nonatomic, strong) UISegmentedControl *presetControl;
 @property (nonatomic, strong) UISegmentedControl *tabControl;
 @property (nonatomic, strong) UIScrollView *scrollView;
 @property (nonatomic, strong) UIStackView *contentStack;
@@ -89,6 +90,16 @@
         UIPanGestureRecognizer *drag = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleHeaderDrag:)];
         [host addGestureRecognizer:drag];
 
+        _presetControl = [[UISegmentedControl alloc] initWithItems:@[@"Preset 1", @"Preset 2"]];
+        _presetControl.translatesAutoresizingMaskIntoConstraints = NO;
+        _presetControl.selectedSegmentTintColor = [UIColor colorWithRed:0.10 green:0.56 blue:0.62 alpha:0.95];
+        [_presetControl setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor whiteColor]}
+                                      forState:UIControlStateSelected];
+        [_presetControl setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.78]}
+                                      forState:UIControlStateNormal];
+        [_presetControl addTarget:self action:@selector(handlePresetChange) forControlEvents:UIControlEventValueChanged];
+        [host addSubview:_presetControl];
+
         _tabControl = [[UISegmentedControl alloc] initWithItems:@[@"Parts", @"Look", @"Controls"]];
         _tabControl.translatesAutoresizingMaskIntoConstraints = NO;
         _tabControl.selectedSegmentIndex = 0;
@@ -118,7 +129,12 @@
             [closeBtn.centerYAnchor constraintEqualToAnchor:titleLabel.centerYAnchor],
             [closeBtn.trailingAnchor constraintEqualToAnchor:host.trailingAnchor constant:-18],
 
-            [_tabControl.topAnchor constraintEqualToAnchor:titleLabel.bottomAnchor constant:12],
+            [_presetControl.topAnchor constraintEqualToAnchor:titleLabel.bottomAnchor constant:10],
+            [_presetControl.leadingAnchor constraintEqualToAnchor:host.leadingAnchor constant:16],
+            [_presetControl.trailingAnchor constraintEqualToAnchor:host.trailingAnchor constant:-16],
+            [_presetControl.heightAnchor constraintEqualToConstant:30],
+
+            [_tabControl.topAnchor constraintEqualToAnchor:_presetControl.bottomAnchor constant:8],
             [_tabControl.leadingAnchor constraintEqualToAnchor:host.leadingAnchor constant:16],
             [_tabControl.trailingAnchor constraintEqualToAnchor:host.trailingAnchor constant:-16],
 
@@ -165,6 +181,24 @@
     }
 }
 
+- (void)handlePresetChange {
+    [self endEditing:YES];
+    self.editingSegmentIndex = -1;
+    NSInteger idx = (self.presetControl.selectedSegmentIndex == 1) ? 1 : 0;
+    if ([self.delegate respondsToSelector:@selector(settingsDidSelectPresetAtIndex:)]) {
+        [self.delegate settingsDidSelectPresetAtIndex:idx];
+    }
+}
+
+- (void)syncPresetControl {
+    [self.config ensureTwoPresets];
+    NSString *p0 = self.config.presets[0].name.length > 0 ? self.config.presets[0].name : @"Preset 1";
+    NSString *p1 = self.config.presets[1].name.length > 0 ? self.config.presets[1].name : @"Preset 2";
+    [self.presetControl setTitle:p0 forSegmentAtIndex:0];
+    [self.presetControl setTitle:p1 forSegmentAtIndex:1];
+    self.presetControl.selectedSegmentIndex = (self.config.activePresetIndex == 1) ? 1 : 0;
+}
+
 - (void)handleTabChange {
     [self endEditing:YES];
     self.editingSegmentIndex = -1;
@@ -179,6 +213,7 @@
 }
 
 - (void)reloadUI {
+    [self syncPresetControl];
     [self.actionTargets removeAllObjects];
     for (UIView *sub in [self.contentStack.arrangedSubviews copy]) {
         [self.contentStack removeArrangedSubview:sub];
@@ -796,6 +831,59 @@
     [timerCard addArrangedSubview:playBtn];
     [timerCard addArrangedSubview:skipBtn];
     [timerCard addArrangedSubview:resetBtn];
+
+    [self.config ensureTwoPresets];
+    NSInteger activeIdx = self.config.activePresetIndex;
+    NSInteger otherIdx = (activeIdx == 0) ? 1 : 0;
+    PRRingPreset *activePreset = self.config.presets[activeIdx];
+    NSString *otherName = self.config.presets[otherIdx].name.length > 0
+        ? self.config.presets[otherIdx].name
+        : (otherIdx == 0 ? @"Preset 1" : @"Preset 2");
+
+    UIStackView *presetCard = [self wrapStackInCard:12.0];
+    UILabel *pTitle = [[UILabel alloc] init];
+    pTitle.text = [NSString stringWithFormat:@"Active Preset Name (%@)", activeIdx == 0 ? @"Slot 1" : @"Slot 2"];
+    pTitle.textColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+    pTitle.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    [presetCard addArrangedSubview:pTitle];
+
+    UITextField *presetNameField = [[UITextField alloc] init];
+    presetNameField.text = activePreset.name;
+    presetNameField.textColor = [UIColor whiteColor];
+    presetNameField.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.28];
+    presetNameField.layer.cornerRadius = 8.0;
+    presetNameField.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
+    presetNameField.leftViewMode = UITextFieldViewModeAlways;
+    presetNameField.delegate = self;
+    [presetNameField.heightAnchor constraintEqualToConstant:36.0].active = YES;
+    PRTextActionBlock *presetNameAct = [[PRTextActionBlock alloc] init];
+    presetNameAct.handler = ^(UITextField *tf) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        NSString *fallback = (s.config.activePresetIndex == 0) ? @"Preset 1" : @"Preset 2";
+        NSString *trimmed = [tf.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        s.config.presets[s.config.activePresetIndex].name = trimmed.length > 0 ? trimmed : fallback;
+        [s syncPresetControl];
+        [s notifyChange];
+    };
+    [self.actionTargets addObject:presetNameAct];
+    [presetNameField addTarget:presetNameAct action:@selector(invoke:) forControlEvents:UIControlEventEditingChanged];
+    [presetCard addArrangedSubview:presetNameField];
+
+    NSString *copyTitle = [NSString stringWithFormat:@"Copy This Circle → %@", otherName];
+    UIButton *copyBtn = [self makeStyledButton:copyTitle
+                                            bg:[UIColor colorWithWhite:1.0 alpha:0.14]
+                                       handler:^(id sender) {
+        UIButton *btn = (UIButton *)sender;
+        if ([weakSelf.delegate respondsToSelector:@selector(settingsDidCopyPresetToOther)]) {
+            [weakSelf.delegate settingsDidCopyPresetToOther];
+        }
+        [btn setTitle:@"Copied!" forState:UIControlStateNormal];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [btn setTitle:copyTitle forState:UIControlStateNormal];
+        });
+    }];
+    [presetCard addArrangedSubview:copyBtn];
 
     UIStackView *optsCard = [self wrapStackInCard:12.0];
     [self addSwitchTo:optsCard title:@"Loop Circle Automatically" on:self.config.loopCycle
