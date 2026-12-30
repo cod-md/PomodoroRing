@@ -7,6 +7,7 @@
 
 @interface PRPassThroughWindow : UIWindow
 @property (nonatomic, weak, nullable) UIView *ringView;
+@property (nonatomic, weak, nullable) UIView *badgeView;
 @property (nonatomic, weak, nullable) UIView *settingsView;
 @property (nonatomic, assign) BOOL ringTouchThrough;
 @end
@@ -26,6 +27,13 @@
 
     if (self.ringTouchThrough) {
         return nil;
+    }
+
+    if (self.badgeView && !self.badgeView.hidden && self.badgeView.alpha > 0.01) {
+        CGPoint inBadge = [self.badgeView convertPoint:point fromView:self];
+        if ([self.badgeView pointInside:inBadge withEvent:event]) {
+            return [super hitTest:point withEvent:event];
+        }
     }
 
     if (self.ringView && !self.ringView.hidden) {
