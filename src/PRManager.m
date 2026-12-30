@@ -81,7 +81,11 @@
 @property (nonatomic, strong) PRSessionStats *sessionStats;
 @property (nonatomic, strong, nullable) UIVisualEffectView *sessionsBadgeView;
 @property (nonatomic, strong, nullable) UILabel *sessionsBadgeLabel;
+@property (nonatomic, strong, nullable) UIButton *historyToggleButton;
+@property (nonatomic, strong, nullable) UIView *historyDividerView;
+@property (nonatomic, strong, nullable) UIScrollView *historyScrollView;
 @property (nonatomic, assign) BOOL sessionsBadgeVisible;
+@property (nonatomic, assign) BOOL historyExpanded;
 @property (nonatomic, assign) NSUInteger badgeAnimToken;
 @end
 
@@ -186,6 +190,9 @@
             self.settingsView = nil;
             self.sessionsBadgeView = nil;
             self.sessionsBadgeLabel = nil;
+            self.historyToggleButton = nil;
+            self.historyDividerView = nil;
+            self.historyScrollView = nil;
         }
 
         PRPassThroughWindow *win = [[PRPassThroughWindow alloc] initWithWindowScene:scene];
@@ -209,7 +216,7 @@
 
         UIBlurEffect *badgeBlur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark];
         UIVisualEffectView *badgeView = [[UIVisualEffectView alloc] initWithEffect:badgeBlur];
-        badgeView.userInteractionEnabled = NO;
+        badgeView.userInteractionEnabled = YES;
         badgeView.layer.masksToBounds = YES;
         badgeView.layer.borderWidth = 0.75;
         badgeView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
@@ -217,11 +224,38 @@
         badgeView.alpha = self.sessionsBadgeVisible ? 0.96 : 0.0;
 
         UILabel *badgeLabel = [[UILabel alloc] init];
-        badgeLabel.textAlignment = NSTextAlignmentCenter;
+        badgeLabel.textAlignment = NSTextAlignmentLeft;
         badgeLabel.textColor = [UIColor whiteColor];
         badgeLabel.font = [UIFont monospacedDigitSystemFontOfSize:13.0 weight:UIFontWeightSemibold];
         badgeLabel.numberOfLines = 1;
         [badgeView.contentView addSubview:badgeLabel];
+
+        UIButton *expandBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        expandBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+        expandBtn.layer.cornerRadius = 11.0;
+        expandBtn.tintColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+        UIImage *chev = [UIImage systemImageNamed:@"chevron.down"
+                                withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:10.5 weight:UIImageSymbolWeightBold]];
+        if (chev) {
+            [expandBtn setImage:chev forState:UIControlStateNormal];
+        } else {
+            [expandBtn setTitle:@"▾" forState:UIControlStateNormal];
+            expandBtn.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightBold];
+        }
+        [expandBtn addTarget:self action:@selector(handleHistoryToggleTap) forControlEvents:UIControlEventTouchUpInside];
+        [badgeView.contentView addSubview:expandBtn];
+
+        UIView *divider = [[UIView alloc] init];
+        divider.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+        divider.hidden = !self.historyExpanded;
+        [badgeView.contentView addSubview:divider];
+
+        UIScrollView *historyScroll = [[UIScrollView alloc] init];
+        historyScroll.showsVerticalScrollIndicator = YES;
+        historyScroll.alwaysBounceVertical = NO;
+        historyScroll.hidden = !self.historyExpanded;
+        [badgeView.contentView addSubview:historyScroll];
+
         [vc.view addSubview:badgeView];
 
         UITapGestureRecognizer *singleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleSingleTap)];
@@ -241,6 +275,7 @@
         [ring addGestureRecognizer:longPress];
 
         win.ringView = ring;
+        win.badgeView = badgeView;
         win.hidden = NO;
 
         self.window = win;
@@ -248,6 +283,9 @@
         self.settingsView = nil;
         self.sessionsBadgeView = badgeView;
         self.sessionsBadgeLabel = badgeLabel;
+        self.historyToggleButton = expandBtn;
+        self.historyDividerView = divider;
+        self.historyScrollView = historyScroll;
 
         [self updateSessionsBadgeTextAndLayout];
         [self applyConfigToViews];
@@ -288,19 +326,134 @@
     }
 }
 
+- (void)rebuildHistoryRows {
+    if (!self.historyScrollView) return;
+    for (UIView *sub in [self.historyScrollView.subviews copy]) {
+        [sub removeFromSuperview];
+    }
+
+    NSArray<PRDayStats *> *items = self.sessionStats.history ?: @[];
+    if (items.count == 0) {
+        UILabel *emptyLbl = [[UILabel alloc] init];
+        emptyLbl.text = @"No past days yet";
+        emptyLbl.textAlignment = NSTextAlignmentCenter;
+        emptyLbl.textColor = [UIColor colorWithWhite:1.0 alpha:0.58];
+        emptyLbl.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
+        emptyLbl.tag = 9001;
+        [self.historyScrollView addSubview:emptyLbl];
+        return;
+    }
+
+    for (NSInteger i = 0; i < (NSInteger)items.count; i++) {
+        PRDayStats *day = items[i];
+        UIView *row = [[UIView alloc] init];
+        row.tag = 1000 + i;
+
+        UILabel *dateLbl = [[UILabel alloc] init];
+        dateLbl.text = [day displayDateString];
+        dateLbl.textColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+        dateLbl.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
+        dateLbl.tag = 1;
+        [row addSubview:dateLbl];
+
+        UILabel *sumLbl = [[UILabel alloc] init];
+        sumLbl.text = [day formattedSummaryText];
+        sumLbl.textAlignment = NSTextAlignmentRight;
+        sumLbl.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
+        sumLbl.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightSemibold];
+        sumLbl.tag = 2;
+        [row addSubview:sumLbl];
+
+        [self.historyScrollView addSubview:row];
+    }
+}
+
 - (void)layoutSessionsBadgeInSize:(CGSize)size {
     if (!self.ringView || !self.sessionsBadgeView || !self.sessionsBadgeLabel) return;
     if (size.width <= 0 || size.height <= 0) return;
 
     [self.sessionsBadgeLabel sizeToFit];
     CGSize labelSize = self.sessionsBadgeLabel.bounds.size;
-    CGFloat bw = ceil(labelSize.width) + 24.0;
-    CGFloat bh = MAX(30.0, ceil(labelSize.height) + 12.0);
-    bw = MIN(bw, size.width - 16.0);
+
+    CGFloat padX = 12.0;
+    CGFloat padTop = 7.0;
+    CGFloat btnSize = 22.0;
+    CGFloat gapToBtn = 8.0;
+    CGFloat maxBadgeW = MIN(290.0, size.width - 16.0);
+    CGFloat headerW = ceil(labelSize.width) + padX * 2.0 + (self.historyToggleButton ? (gapToBtn + btnSize) : 0.0);
+    CGFloat headerH = MAX(34.0, ceil(MAX(labelSize.height, btnSize)) + padTop * 2.0 - 2.0);
+
+    CGFloat bw = headerW;
+    CGFloat bh = headerH;
+    CGFloat historyContentH = 0.0;
+    CGFloat visibleHistoryH = 0.0;
+
+    if (self.historyExpanded && self.historyScrollView) {
+        NSArray<PRDayStats *> *items = self.sessionStats.history ?: @[];
+        bw = MAX(headerW, 240.0);
+        bw = MIN(bw, maxBadgeW);
+        CGFloat rowH = 26.0;
+        if (items.count == 0) {
+            historyContentH = 28.0;
+        } else {
+            historyContentH = (CGFloat)items.count * rowH + 6.0;
+        }
+        visibleHistoryH = MIN(170.0, historyContentH);
+        bh = headerH + 1.0 + visibleHistoryH + 6.0;
+    } else {
+        bw = MIN(bw, maxBadgeW);
+    }
 
     self.sessionsBadgeView.bounds = CGRectMake(0, 0, bw, bh);
-    self.sessionsBadgeView.layer.cornerRadius = bh * 0.5;
-    self.sessionsBadgeLabel.frame = CGRectMake(12.0, (bh - labelSize.height) * 0.5, bw - 24.0, labelSize.height);
+    self.sessionsBadgeView.layer.cornerRadius = self.historyExpanded ? 16.0 : (bh * 0.5);
+
+    CGFloat availLabelW = bw - padX * 2.0 - (self.historyToggleButton ? (gapToBtn + btnSize) : 0.0);
+    self.sessionsBadgeLabel.frame = CGRectMake(padX,
+                                               (headerH - labelSize.height) * 0.5,
+                                               MAX(40.0, availLabelW),
+                                               labelSize.height);
+    if (self.historyToggleButton) {
+        self.historyToggleButton.frame = CGRectMake(bw - padX - btnSize,
+                                                    (headerH - btnSize) * 0.5,
+                                                    btnSize,
+                                                    btnSize);
+        self.historyToggleButton.transform = self.historyExpanded
+            ? CGAffineTransformMakeRotation((CGFloat)M_PI)
+            : CGAffineTransformIdentity;
+    }
+
+    if (self.historyDividerView) {
+        self.historyDividerView.hidden = !self.historyExpanded;
+        self.historyDividerView.frame = CGRectMake(padX, headerH, bw - padX * 2.0, 0.5);
+    }
+
+    if (self.historyScrollView) {
+        self.historyScrollView.hidden = !self.historyExpanded;
+        if (self.historyExpanded) {
+            CGFloat scrollY = headerH + 2.0;
+            self.historyScrollView.frame = CGRectMake(0, scrollY, bw, visibleHistoryH);
+            self.historyScrollView.contentSize = CGSizeMake(bw, historyContentH);
+
+            CGFloat rowW = bw - padX * 2.0;
+            CGFloat y = 3.0;
+            for (UIView *sub in self.historyScrollView.subviews) {
+                if (sub.tag == 9001) {
+                    sub.frame = CGRectMake(padX, 0, rowW, 28.0);
+                    continue;
+                }
+                sub.frame = CGRectMake(padX, y, rowW, 24.0);
+                UILabel *dateLbl = (UILabel *)[sub viewWithTag:1];
+                UILabel *sumLbl = (UILabel *)[sub viewWithTag:2];
+                if (dateLbl && sumLbl) {
+                    [sumLbl sizeToFit];
+                    CGFloat sumW = MIN(ceil(sumLbl.bounds.size.width) + 4.0, rowW * 0.65);
+                    sumLbl.frame = CGRectMake(rowW - sumW, 0, sumW, 24.0);
+                    dateLbl.frame = CGRectMake(0, 0, MAX(40.0, rowW - sumW - 6.0), 24.0);
+                }
+                y += 26.0;
+            }
+        }
+    }
 
     CGFloat halfRing = self.config.diameter * 0.5;
     CGFloat bx = fmin(size.width - bw * 0.5 - 8.0, fmax(bw * 0.5 + 8.0, self.ringView.center.x));
@@ -315,20 +468,46 @@
 
 - (void)updateSessionsBadgeTextAndLayout {
     if (!self.sessionsBadgeLabel) return;
+    [self.sessionStats refreshForTodayIfNeeded];
     self.sessionsBadgeLabel.text = [self.sessionStats formattedBadgeText];
+    [self rebuildHistoryRows];
     if (self.ringView && self.ringView.superview) {
         [self layoutSessionsBadgeInSize:self.ringView.superview.bounds.size];
     }
 }
 
+- (void)handleHistoryToggleTap {
+    [self.sessionStats refreshForTodayIfNeeded];
+    self.historyExpanded = !self.historyExpanded;
+    [self playHapticLight];
+    [self rebuildHistoryRows];
+
+    UIView *container = self.ringView.superview;
+    if (!container) return;
+    [UIView animateWithDuration:0.24
+                          delay:0.0
+         usingSpringWithDamping:0.84
+          initialSpringVelocity:0.4
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        [self layoutSessionsBadgeInSize:container.bounds.size];
+    } completion:nil];
+}
+
 - (void)hideSessionsBadgeImmediately {
     self.sessionsBadgeVisible = NO;
+    self.historyExpanded = NO;
     self.badgeAnimToken += 1;
     if (self.sessionsBadgeView) {
         self.sessionsBadgeView.hidden = YES;
         self.sessionsBadgeView.alpha = 0.0;
         self.sessionsBadgeView.transform = CGAffineTransformIdentity;
     }
+    if (self.historyToggleButton) {
+        self.historyToggleButton.transform = CGAffineTransformIdentity;
+    }
+    if (self.historyDividerView) self.historyDividerView.hidden = YES;
+    if (self.historyScrollView) self.historyScrollView.hidden = YES;
 }
 
 - (void)toggleSessionsBadge {
@@ -341,6 +520,9 @@
     [self.sessionStats refreshForTodayIfNeeded];
     self.sessionsBadgeVisible = !self.sessionsBadgeVisible;
     BOOL show = self.sessionsBadgeVisible;
+    if (!show) {
+        self.historyExpanded = NO;
+    }
     [self updateSessionsBadgeTextAndLayout];
     [self playHapticLight];
 
@@ -370,6 +552,9 @@
             if (self.badgeAnimToken != token) return;
             badge.hidden = YES;
             badge.transform = CGAffineTransformIdentity;
+            if (self.ringView && self.ringView.superview) {
+                [self layoutSessionsBadgeInSize:self.ringView.superview.bounds.size];
+            }
         }];
     }
 }
@@ -718,6 +903,24 @@
 }
 
 - (void)settingsDidRequestSkipPhase {
+    if (self.activePhase == PRPhaseStudy &&
+        self.activeSegmentIndex >= 0 &&
+        self.activeSegmentIndex < (NSInteger)self.config.segments.count &&
+        self.phaseTotalSeconds > 0.0) {
+        NSTimeInterval remaining = self.isRunning
+            ? MAX(0.0, self.phaseEndTimestamp - CFAbsoluteTimeGetCurrent())
+            : MAX(0.0, self.remainingSeconds);
+        NSTimeInterval elapsed = MIN(self.phaseTotalSeconds, MAX(0.0, self.phaseTotalSeconds - remaining));
+        if (elapsed >= 1.0) {
+            double studiedMinutes = elapsed / 60.0;
+            if (remaining <= 5.0) {
+                [self.sessionStats recordCompletedStudyMinutes:studiedMinutes];
+            } else {
+                [self.sessionStats recordPartialStudyMinutes:studiedMinutes];
+            }
+            [self updateSessionsBadgeTextAndLayout];
+        }
+    }
     [self advancePhase];
     [self applyConfigToViews];
 }

@@ -543,7 +543,93 @@ NSString *PRFormatDuration(NSTimeInterval seconds) {
 
 @end
 
+static NSString *PRFormatStudyMinutes(double minutes) {
+    if (!isfinite(minutes) || minutes <= 0.0) return @"";
+    if (minutes >= 60.0) {
+        NSInteger totalRounded = (NSInteger)llround(minutes);
+        NSInteger hrs = totalRounded / 60;
+        NSInteger remMins = totalRounded % 60;
+        return (remMins > 0)
+            ? [NSString stringWithFormat:@"%ldh %ldm", (long)hrs, (long)remMins]
+            : [NSString stringWithFormat:@"%ldh", (long)hrs];
+    }
+    if (minutes >= 1.0) {
+        return [NSString stringWithFormat:@"%ldm", (long)llround(minutes)];
+    }
+    return [NSString stringWithFormat:@"%.1fm", minutes];
+}
+
+static NSString *PRFormatSessionSummary(NSInteger count, double minutes) {
+    NSString *dur = PRFormatStudyMinutes(minutes);
+    if (count <= 0) {
+        return dur.length > 0
+            ? [NSString stringWithFormat:@"0 sessions · %@", dur]
+            : @"0 sessions";
+    }
+    NSString *noun = (count == 1) ? @"session" : @"sessions";
+    return dur.length > 0
+        ? [NSString stringWithFormat:@"%ld %@ · %@", (long)count, noun, dur]
+        : [NSString stringWithFormat:@"%ld %@", (long)count, noun];
+}
+
+@implementation PRDayStats
+
+- (NSDictionary *)toDictionary {
+    return @{
+        @"date": self.dateString ?: @"",
+        @"completedCount": @(MAX(0, self.completedCount)),
+        @"totalStudyMinutes": @(isfinite(self.totalStudyMinutes) ? MAX(0.0, self.totalStudyMinutes) : 0.0),
+    };
+}
+
++ (nullable instancetype)fromDictionary:(NSDictionary *)dict {
+    if (![dict isKindOfClass:[NSDictionary class]]) return nil;
+    NSString *date = [dict[@"date"] isKindOfClass:[NSString class]] ? dict[@"date"] : @"";
+    if (date.length == 0) return nil;
+    PRDayStats *day = [[PRDayStats alloc] init];
+    day.dateString = date;
+    day.completedCount = [dict[@"completedCount"] respondsToSelector:@selector(integerValue)]
+        ? MAX(0, [dict[@"completedCount"] integerValue]) : 0;
+    double mins = [dict[@"totalStudyMinutes"] respondsToSelector:@selector(doubleValue)]
+        ? [dict[@"totalStudyMinutes"] doubleValue] : 0.0;
+    day.totalStudyMinutes = isfinite(mins) ? MAX(0.0, mins) : 0.0;
+    if (day.completedCount == 0 && day.totalStudyMinutes <= 0.0) {
+        return nil;
+    }
+    return day;
+}
+
+- (NSString *)displayDateString {
+    if (self.dateString.length == 0) return @"Past day";
+    static NSDateFormatter *parser = nil;
+    static NSDateFormatter *display = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        parser = [[NSDateFormatter alloc] init];
+        parser.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        parser.dateFormat = @"yyyy-MM-dd";
+        display = [[NSDateFormatter alloc] init];
+        display.dateFormat = @"EEE, MMM d";
+    });
+    parser.timeZone = [NSTimeZone localTimeZone];
+    display.timeZone = [NSTimeZone localTimeZone];
+    NSDate *date = [parser dateFromString:self.dateString];
+    if (!date) return self.dateString;
+    if ([[NSCalendar currentCalendar] isDateInYesterday:date]) {
+        return @"Yesterday";
+    }
+    return [display stringFromDate:date];
+}
+
+- (NSString *)formattedSummaryText {
+    return PRFormatSessionSummary(self.completedCount, self.totalStudyMinutes);
+}
+
+@end
+
 @implementation PRSessionStats
+
+static const NSUInteger kPRMaxHistoryDays = 90;
 
 + (NSString *)todayDateString {
     NSDateComponents *comps = [[NSCalendar currentCalendar]
@@ -553,12 +639,61 @@ NSString *PRFormatDuration(NSTimeInterval seconds) {
             (long)comps.year, (long)comps.month, (long)comps.day];
 }
 
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _dateString = [PRSessionStats todayDateString];
+        _completedCount = 0;
+        _totalStudyMinutes = 0.0;
+        _history = [NSMutableArray array];
+    }
+    return self;
+}
+
+- (void)archiveDayWithDate:(NSString *)date count:(NSInteger)count minutes:(double)minutes {
+    if (date.length == 0 || (count <= 0 && minutes <= 0.0)) return;
+    if (!self.history) self.history = [NSMutableArray array];
+
+    PRDayStats *existing = nil;
+    for (PRDayStats *d in self.history) {
+        if ([d.dateString isEqualToString:date]) {
+            existing = d;
+            break;
+        }
+    }
+    if (existing) {
+        existing.completedCount = MAX(0, existing.completedCount + count);
+        existing.totalStudyMinutes = MAX(0.0, existing.totalStudyMinutes + minutes);
+    } else {
+        PRDayStats *day = [[PRDayStats alloc] init];
+        day.dateString = date;
+        day.completedCount = MAX(0, count);
+        day.totalStudyMinutes = isfinite(minutes) ? MAX(0.0, minutes) : 0.0;
+        [self.history addObject:day];
+    }
+    [self normalizeHistory];
+}
+
+- (void)normalizeHistory {
+    if (!self.history) {
+        self.history = [NSMutableArray array];
+        return;
+    }
+    [self.history sortUsingComparator:^NSComparisonResult(PRDayStats *a, PRDayStats *b) {
+        return [b.dateString compare:a.dateString];
+    }];
+    while (self.history.count > kPRMaxHistoryDays) {
+        [self.history removeLastObject];
+    }
+}
+
 + (instancetype)loadToday {
     PRSessionStats *stats = [[PRSessionStats alloc] init];
     NSString *today = [self todayDateString];
     stats.dateString = today;
     stats.completedCount = 0;
     stats.totalStudyMinutes = 0.0;
+    stats.history = [NSMutableArray array];
 
     NSData *data = [NSData dataWithContentsOfFile:kPRStatsPath];
     if (!data) return stats;
@@ -568,22 +703,41 @@ NSString *PRFormatDuration(NSTimeInterval seconds) {
     if (err || ![json isKindOfClass:[NSDictionary class]]) return stats;
 
     NSDictionary *dict = (NSDictionary *)json;
-    NSString *storedDate = [dict[@"date"] isKindOfClass:[NSString class]] ? dict[@"date"] : @"";
-    if ([storedDate isEqualToString:today]) {
-        if ([dict[@"completedCount"] respondsToSelector:@selector(integerValue)]) {
-            stats.completedCount = MAX(0, [dict[@"completedCount"] integerValue]);
-        }
-        if ([dict[@"totalStudyMinutes"] respondsToSelector:@selector(doubleValue)]) {
-            double mins = [dict[@"totalStudyMinutes"] doubleValue];
-            stats.totalStudyMinutes = isfinite(mins) ? MAX(0.0, mins) : 0.0;
+    if ([dict[@"history"] isKindOfClass:[NSArray class]]) {
+        for (id item in (NSArray *)dict[@"history"]) {
+            PRDayStats *day = [PRDayStats fromDictionary:item];
+            if (day && ![day.dateString isEqualToString:today]) {
+                [stats archiveDayWithDate:day.dateString count:day.completedCount minutes:day.totalStudyMinutes];
+            } else if (day && [day.dateString isEqualToString:today]) {
+                stats.completedCount += day.completedCount;
+                stats.totalStudyMinutes += day.totalStudyMinutes;
+            }
         }
     }
+
+    NSString *storedDate = [dict[@"date"] isKindOfClass:[NSString class]] ? dict[@"date"] : @"";
+    NSInteger storedCount = [dict[@"completedCount"] respondsToSelector:@selector(integerValue)]
+        ? MAX(0, [dict[@"completedCount"] integerValue]) : 0;
+    double storedMins = [dict[@"totalStudyMinutes"] respondsToSelector:@selector(doubleValue)]
+        ? [dict[@"totalStudyMinutes"] doubleValue] : 0.0;
+    if (!isfinite(storedMins) || storedMins < 0.0) storedMins = 0.0;
+
+    if ([storedDate isEqualToString:today]) {
+        stats.completedCount = storedCount;
+        stats.totalStudyMinutes = storedMins;
+    } else if (storedDate.length > 0 && (storedCount > 0 || storedMins > 0.0)) {
+        // Archive previous day instead of dropping it on upgrade/day rollover
+        [stats archiveDayWithDate:storedDate count:storedCount minutes:storedMins];
+        [stats saveToDisk];
+    }
+    [stats normalizeHistory];
     return stats;
 }
 
 - (void)refreshForTodayIfNeeded {
     NSString *today = [PRSessionStats todayDateString];
     if (![self.dateString isEqualToString:today]) {
+        [self archiveDayWithDate:self.dateString count:self.completedCount minutes:self.totalStudyMinutes];
         self.dateString = today;
         self.completedCount = 0;
         self.totalStudyMinutes = 0.0;
@@ -600,16 +754,29 @@ NSString *PRFormatDuration(NSTimeInterval seconds) {
     [self saveToDisk];
 }
 
+- (void)recordPartialStudyMinutes:(double)minutes {
+    if (!isfinite(minutes) || minutes <= 0.0) return;
+    [self refreshForTodayIfNeeded];
+    self.totalStudyMinutes += minutes;
+    [self saveToDisk];
+}
+
 - (BOOL)saveToDisk {
     NSString *dir = [kPRStatsPath stringByDeletingLastPathComponent];
     NSFileManager *fm = [NSFileManager defaultManager];
     if (![fm fileExistsAtPath:dir]) {
         [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
     }
+    [self normalizeHistory];
+    NSMutableArray *histArr = [NSMutableArray arrayWithCapacity:self.history.count];
+    for (PRDayStats *day in self.history) {
+        [histArr addObject:[day toDictionary]];
+    }
     NSDictionary *dict = @{
         @"date": self.dateString ?: [PRSessionStats todayDateString],
         @"completedCount": @(self.completedCount),
         @"totalStudyMinutes": @(self.totalStudyMinutes),
+        @"history": histArr,
     };
     NSError *err = nil;
     NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:NSJSONWritingPrettyPrinted error:&err];
@@ -619,24 +786,8 @@ NSString *PRFormatDuration(NSTimeInterval seconds) {
 
 - (NSString *)formattedBadgeText {
     [self refreshForTodayIfNeeded];
-    if (self.completedCount <= 0) {
-        return @"Today: 0 sessions";
-    }
-    NSString *noun = (self.completedCount == 1) ? @"session" : @"sessions";
-    NSString *dur = @"";
-    if (self.totalStudyMinutes >= 60.0) {
-        NSInteger totalRounded = (NSInteger)llround(self.totalStudyMinutes);
-        NSInteger hrs = totalRounded / 60;
-        NSInteger remMins = totalRounded % 60;
-        dur = (remMins > 0)
-            ? [NSString stringWithFormat:@" · %ldh %ldm", (long)hrs, (long)remMins]
-            : [NSString stringWithFormat:@" · %ldh", (long)hrs];
-    } else if (self.totalStudyMinutes >= 1.0) {
-        dur = [NSString stringWithFormat:@" · %ldm", (long)llround(self.totalStudyMinutes)];
-    } else if (self.totalStudyMinutes > 0.0) {
-        dur = [NSString stringWithFormat:@" · %.1fm", self.totalStudyMinutes];
-    }
-    return [NSString stringWithFormat:@"Today: %ld %@%@", (long)self.completedCount, noun, dur];
+    return [NSString stringWithFormat:@"Today: %@",
+            PRFormatSessionSummary(self.completedCount, self.totalStudyMinutes)];
 }
 
 @end

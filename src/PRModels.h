@@ -100,14 +100,27 @@ typedef NS_ENUM(NSInteger, PRPhase) {
 - (double)totalBreakMinutes;
 @end
 
+@interface PRDayStats : NSObject
+@property (nonatomic, copy) NSString *dateString; // YYYY-MM-DD
+@property (nonatomic, assign) NSInteger completedCount;
+@property (nonatomic, assign) double totalStudyMinutes;
+
+- (NSDictionary *)toDictionary;
++ (nullable instancetype)fromDictionary:(NSDictionary *)dict;
+- (NSString *)displayDateString;
+- (NSString *)formattedSummaryText;
+@end
+
 @interface PRSessionStats : NSObject
 @property (nonatomic, copy) NSString *dateString;
 @property (nonatomic, assign) NSInteger completedCount;
 @property (nonatomic, assign) double totalStudyMinutes;
+@property (nonatomic, strong) NSMutableArray<PRDayStats *> *history; // newest first
 
 + (instancetype)loadToday;
 - (void)refreshForTodayIfNeeded;
 - (void)recordCompletedStudyMinutes:(double)minutes;
+- (void)recordPartialStudyMinutes:(double)minutes;
 - (NSString *)formattedBadgeText;
 @end
 
