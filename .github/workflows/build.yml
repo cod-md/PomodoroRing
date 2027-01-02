@@ -143,10 +143,10 @@ jobs:
           Floating transparent segmented Pomodoro timer tweak for **jailbroken iOS / iPadOS (Dopamine rootless, \`iphoneos-arm64\`, iOS 15.0–17.2+)**.
 
           ### What's New in ${GITHUB_REF_NAME}
-          - **Automatic GoodNotes Pages Offset Detection (v1.0.12):** When a GoodNotes 5 notebook has custom pages added beyond the original PDF, PomodoroRing now automatically matches the visible page in GoodNotes 5 against the PDF (via fast on-device Vision text matching, with draw-page fallback for scanned PDFs) and auto-fills **Added before** with an \`(auto)\` indicator in the \`→ PDF X–Y (auto)\` preview.
-          - **Manual Override Still Available:** You can still adjust **Added before \`[- 0 +]\`** manually at any time if you're currently viewing a different section of the notebook than the range you want to copy.
-          - **Tip:** For notebooks with added pages mixed *inside* your selection (or to include text/handwriting from added GoodNotes pages), use the standalone **Copy Text** tweak via **Select → Export → PDF → Copy Text**.
-          - Includes **Stable GoodNotes 5 Page Numbering**, **PDF Text Copy / Vision OCR Tool**, **Per-Preset Timer Progress Preservation**, and **Past Days History**.
+          - **Exact GoodNotes Database Page Mapping (v1.0.13):** PomodoroRing now reads GoodNotes's own \`projection.sqlite\` (\`pages\` → \`templates\` → \`attachments\`) in read-only mode to map every single GoodNotes page number directly to its exact PDF file and page number.
+          - **Handles Added, Deleted, Reordered & Multi-PDF Pages:** Added pages at the beginning, middle, or end of a notebook no longer shift page numbering — entering \`7–9\` copies the exact PDF content of GoodNotes pages \`7–9\` (skipping blank added template pages without shifting!). Even notebooks with multiple merged PDFs work accurately.
+          - **Automatic Fallback:** If \`projection.sqlite\` isn't available on a given GoodNotes version, PomodoroRing automatically falls back to Vision page-match auto-offset + the manual **Added before \`[- 0 +]\`** stepper.
+          - Includes **Stable GoodNotes 5/6 Page Numbering**, **PDF Text Copy / Vision OCR Tool**, **Per-Preset Timer Progress Preservation**, and **Past Days History**.
 
           ### Install
           1. Download \`${DEB_NAME}\`.

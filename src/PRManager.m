@@ -1413,11 +1413,13 @@ static NSString * const kPRTimerStatePath = @"/var/mobile/Library/Preferences/co
 - (void)pdfCopyViewDidRequestExtractAllPages:(BOOL)allPages
                                    startPage:(NSInteger)startPage
                                      endPage:(NSInteger)endPage
-                                      useOCR:(BOOL)useOCR {
+                                      useOCR:(BOOL)useOCR
+                            useGNPageNumbers:(BOOL)useGNPageNumbers {
     PRGN5Command cmd = {0};
     cmd.action = PRGN5ActionExtract;
     cmd.useOCR = useOCR;
     cmd.allPages = allPages;
+    cmd.useGNPageNumbers = useGNPageNumbers;
     cmd.startPage = (uint16_t)MAX(0, MIN(65535, startPage));
     cmd.endPage = (uint16_t)MAX(0, MIN(65535, endPage));
     [self sendGN5Command:cmd];

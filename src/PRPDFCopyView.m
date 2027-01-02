@@ -424,7 +424,7 @@
 }
 
 - (NSInteger)maxExtraGoodNotesPages {
-    if (!self.hasPageInfo || !self.lastPageInfo.hasGNIndicator) {
+    if (!self.hasPageInfo || !self.lastPageInfo.hasGNIndicator || self.lastPageInfo.hasExactMap) {
         return 0;
     }
     uint16_t pdfTotal = (self.knownTotalPages > 0) ? self.knownTotalPages : self.lastPageInfo.pdfTotalPages;
@@ -541,6 +541,14 @@
 
 - (void)prefillRangeFieldsIfNeeded {
     if (self.hasUserEditedRange) return;
+    if (self.hasPageInfo && self.lastPageInfo.hasExactMap && self.lastPageInfo.gnTotalPages > 0) {
+        uint16_t gnTot = self.lastPageInfo.gnTotalPages;
+        uint16_t cur = (self.lastPageInfo.gnCurrentPage >= 1 && self.lastPageInfo.gnCurrentPage <= gnTot)
+            ? self.lastPageInfo.gnCurrentPage : 1;
+        self.fromField.text = [NSString stringWithFormat:@"%u", cur];
+        self.toField.text = [NSString stringWithFormat:@"%u", gnTot];
+        return;
+    }
     if (self.knownTotalPages > 0) {
         uint16_t cur = (self.knownCurrentPage >= 1 && self.knownCurrentPage <= self.knownTotalPages)
             ? self.knownCurrentPage : 1;
@@ -585,7 +593,10 @@
         self.addedPagesBefore = 0;
     }
 
-    if (info.hasAutoOffset && !self.userOverrodeOffset) {
+    if (info.hasExactMap) {
+        self.offsetIsAutoDetected = NO;
+        self.addedPagesBefore = 0;
+    } else if (info.hasAutoOffset && !self.userOverrodeOffset) {
         self.addedPagesBefore = (NSInteger)info.autoOffset;
         self.offsetIsAutoDetected = YES;
     }
@@ -601,15 +612,28 @@
         self.lastPageInfo.gnTotalPages > 0 && self.lastPageInfo.gnCurrentPage > 0) {
         uint16_t gnCur = self.lastPageInfo.gnCurrentPage;
         uint16_t gnTot = self.lastPageInfo.gnTotalPages;
+        BOOL exact = self.lastPageInfo.hasExactMap;
         if (gnTot > pdfTotal) {
             uint16_t extra = gnTot - pdfTotal;
             NSString *extraNoun = (extra == 1) ? @"page" : @"pages";
+            if (exact) {
+                return [NSString stringWithFormat:@"PDF: %u pages (+%u GN5 %@ · exact map)\nViewing GN5 p. %u of %u",
+                        pdfTotal, extra, extraNoun, gnCur, gnTot];
+            }
             return [NSString stringWithFormat:@"PDF: %u pages (+%u GN5 %@)\nViewing GN5 p. %u of %u",
                     pdfTotal, extra, extraNoun, gnCur, gnTot];
         }
         if (gnTot == pdfTotal) {
+            if (exact) {
+                return [NSString stringWithFormat:@"GoodNotes 5 PDF · %u pages (exact map · p. %u)",
+                        pdfTotal, gnCur];
+            }
             return [NSString stringWithFormat:@"GoodNotes 5 PDF · %u pages (viewing p. %u)",
                     pdfTotal, gnCur];
+        }
+        if (exact) {
+            return [NSString stringWithFormat:@"GoodNotes 5 PDF · %u pages (exact map · p. %u)",
+                    gnTot, gnCur];
         }
     }
     if (pdfCurrent >= 1 && pdfCurrent <= pdfTotal) {
@@ -659,8 +683,13 @@
                 if (self.hasPageInfo && self.lastPageInfo.hasGNIndicator &&
                     self.lastPageInfo.gnTotalPages > state.totalPages &&
                     self.feedbackLabel.text.length == 0) {
-                    self.feedbackLabel.text = @"Added GN5 pages aren't in the raw PDF (use Copy Text tweak via Export → PDF to include them).";
-                    self.feedbackLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.65];
+                    if (self.lastPageInfo.hasExactMap) {
+                        self.feedbackLabel.text = @"Exact page map active — enter GoodNotes page numbers directly (added pages skipped).";
+                        self.feedbackLabel.textColor = [UIColor systemTealColor];
+                    } else {
+                        self.feedbackLabel.text = @"Added GN5 pages aren't in the raw PDF (use Copy Text tweak via Export → PDF to include them).";
+                        self.feedbackLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.65];
+                    }
                 }
             } else {
                 self.statusDot.backgroundColor = [UIColor systemOrangeColor];
@@ -851,7 +880,8 @@
 - (void)handleFillCurrentPage {
     self.hasUserEditedRange = YES;
     uint16_t cur = 1;
-    if ([self maxExtraGoodNotesPages] > 0 && self.lastPageInfo.gnCurrentPage >= 1) {
+    BOOL useExact = (self.hasPageInfo && self.lastPageInfo.hasExactMap);
+    if ((useExact || [self maxExtraGoodNotesPages] > 0) && self.lastPageInfo.gnCurrentPage >= 1) {
         cur = self.lastPageInfo.gnCurrentPage;
     } else if (self.knownCurrentPage >= 1) {
         cur = self.knownCurrentPage;
@@ -881,6 +911,7 @@
     }
 
     BOOL allPages = (self.pagesModeControl.selectedSegmentIndex == 0);
+    BOOL useExact = (self.hasPageInfo && self.lastPageInfo.hasExactMap && self.lastPageInfo.gnTotalPages > 0);
     NSInteger startPage = 1;
     NSInteger endPage = 0;
 
@@ -898,24 +929,35 @@
             return;
         }
 
-        NSInteger maxExtra = [self maxExtraGoodNotesPages];
-        NSInteger offset = (maxExtra > 0) ? MIN(maxExtra, MAX(0, self.addedPagesBefore)) : 0;
-        if (offset > 0) {
-            startPage -= offset;
-            endPage -= offset;
-            if (endPage < 1) {
-                [self showLocalError:@"That range is only added GoodNotes pages (use Copy Text via Export → PDF)."];
+        if (useExact) {
+            NSInteger gnTot = (NSInteger)self.lastPageInfo.gnTotalPages;
+            if (startPage > gnTot) {
+                [self showLocalError:[NSString stringWithFormat:@"Start page exceeds GoodNotes total (%ld pages).", (long)gnTot]];
                 return;
             }
-            if (startPage < 1) startPage = 1;
-        }
+            if (endPage > gnTot) {
+                endPage = gnTot;
+            }
+        } else {
+            NSInteger maxExtra = [self maxExtraGoodNotesPages];
+            NSInteger offset = (maxExtra > 0) ? MIN(maxExtra, MAX(0, self.addedPagesBefore)) : 0;
+            if (offset > 0) {
+                startPage -= offset;
+                endPage -= offset;
+                if (endPage < 1) {
+                    [self showLocalError:@"That range is only added GoodNotes pages (use Copy Text via Export → PDF)."];
+                    return;
+                }
+                if (startPage < 1) startPage = 1;
+            }
 
-        if (self.knownTotalPages > 0 && startPage > (NSInteger)self.knownTotalPages) {
-            [self showLocalError:[NSString stringWithFormat:@"Start page exceeds PDF total (%u pages).", self.knownTotalPages]];
-            return;
-        }
-        if (self.knownTotalPages > 0 && endPage > (NSInteger)self.knownTotalPages) {
-            endPage = self.knownTotalPages;
+            if (self.knownTotalPages > 0 && startPage > (NSInteger)self.knownTotalPages) {
+                [self showLocalError:[NSString stringWithFormat:@"Start page exceeds PDF total (%u pages).", self.knownTotalPages]];
+                return;
+            }
+            if (self.knownTotalPages > 0 && endPage > (NSInteger)self.knownTotalPages) {
+                endPage = self.knownTotalPages;
+            }
         }
     }
 
@@ -926,11 +968,12 @@
     self.feedbackLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.86];
     [self syncActionButtonAppearance];
 
-    if ([self.delegate respondsToSelector:@selector(pdfCopyViewDidRequestExtractAllPages:startPage:endPage:useOCR:)]) {
+    if ([self.delegate respondsToSelector:@selector(pdfCopyViewDidRequestExtractAllPages:startPage:endPage:useOCR:useGNPageNumbers:)]) {
         [self.delegate pdfCopyViewDidRequestExtractAllPages:allPages
                                                   startPage:startPage
                                                     endPage:endPage
-                                                     useOCR:self.ocrSwitch.on];
+                                                     useOCR:self.ocrSwitch.on
+                                           useGNPageNumbers:useExact];
     }
 }
 

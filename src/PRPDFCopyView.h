@@ -9,7 +9,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)pdfCopyViewDidRequestExtractAllPages:(BOOL)allPages
                                    startPage:(NSInteger)startPage
                                      endPage:(NSInteger)endPage
-                                      useOCR:(BOOL)useOCR;
+                                      useOCR:(BOOL)useOCR
+                            useGNPageNumbers:(BOOL)useGNPageNumbers;
 - (void)pdfCopyViewDidRequestCancel;
 @end
 

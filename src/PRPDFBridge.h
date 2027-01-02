@@ -42,6 +42,7 @@ typedef struct {
     uint16_t startPage;
     uint16_t endPage;
     PRGN5Action action;
+    BOOL useGNPageNumbers;
     uint32_t requestId; // lower 24 bits
 } PRGN5Command;
 
@@ -80,6 +81,7 @@ typedef struct {
     BOOL hasGNIndicator;
     uint8_t autoOffset;
     BOOL hasAutoOffset;
+    BOOL hasExactMap;
 } PRGN5PageInfo;
 
 #ifdef __cplusplus

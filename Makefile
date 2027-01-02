@@ -18,6 +18,7 @@ PomodoroRing_FILES = \
 	src/PRManager.m
 
 PomodoroRing_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore AudioToolbox
+PomodoroRing_LIBRARIES = sqlite3
 PomodoroRing_CFLAGS = -fobjc-arc -Wall -Wextra -Wno-unused-parameter -Isrc
 PomodoroRing_LDFLAGS = -weak_framework PDFKit -weak_framework Vision
 

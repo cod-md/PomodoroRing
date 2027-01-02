@@ -14,7 +14,8 @@ uint64_t PRGN5PackCommand(PRGN5Command cmd) {
     if (cmd.allPages) raw |= (1ULL << 1);
     raw |= ((uint64_t)cmd.startPage & 0xFFFFULL) << 2;
     raw |= ((uint64_t)cmd.endPage & 0xFFFFULL) << 18;
-    raw |= ((uint64_t)cmd.action & 0x3FULL) << 34;
+    raw |= ((uint64_t)cmd.action & 0x1FULL) << 34;
+    if (cmd.useGNPageNumbers) raw |= (1ULL << 39);
     raw |= ((uint64_t)cmd.requestId & 0xFFFFFFULL) << 40;
     return raw;
 }
@@ -25,7 +26,8 @@ PRGN5Command PRGN5UnpackCommand(uint64_t raw) {
     cmd.allPages = (raw & (1ULL << 1)) != 0;
     cmd.startPage = (uint16_t)((raw >> 2) & 0xFFFFULL);
     cmd.endPage = (uint16_t)((raw >> 18) & 0xFFFFULL);
-    cmd.action = (PRGN5Action)((raw >> 34) & 0x3FULL);
+    cmd.action = (PRGN5Action)((raw >> 34) & 0x1FULL);
+    cmd.useGNPageNumbers = (raw & (1ULL << 39)) != 0;
     cmd.requestId = (uint32_t)((raw >> 40) & 0xFFFFFFULL);
     return cmd;
 }
@@ -106,6 +108,7 @@ uint64_t PRGN5PackPageInfo(PRGN5PageInfo info) {
     if (info.hasGNIndicator) raw |= (1ULL << 48);
     raw |= ((uint64_t)info.autoOffset & 0xFFULL) << 49;
     if (info.hasAutoOffset) raw |= (1ULL << 57);
+    if (info.hasExactMap) raw |= (1ULL << 58);
     return raw;
 }
 
@@ -117,5 +120,6 @@ PRGN5PageInfo PRGN5UnpackPageInfo(uint64_t raw) {
     info.hasGNIndicator = (raw & (1ULL << 48)) != 0;
     info.autoOffset = (uint8_t)((raw >> 49) & 0xFFULL);
     info.hasAutoOffset = (raw & (1ULL << 57)) != 0;
+    info.hasExactMap = (raw & (1ULL << 58)) != 0;
     return info;
 }

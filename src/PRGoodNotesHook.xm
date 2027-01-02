@@ -14,7 +14,17 @@
 #import <limits.h>
 #import <objc/runtime.h>
 #import <string.h>
+#import <sqlite3.h>
 #import "PRPDFBridge.h"
+
+@interface PRGN5PageMapEntry : NSObject
+@property (nonatomic, copy) NSString *pageID;
+@property (nonatomic, strong, nullable) NSURL *attachmentURL;
+@property (nonatomic, assign) size_t pdfPage1Based; // 0 for added blank/template pages
+@end
+
+@implementation PRGN5PageMapEntry
+@end
 
 #pragma mark - Shared Tracking State (GoodNotes 5 Process Only)
 
@@ -38,6 +48,12 @@ static size_t gLastCalibratedGNCur = 0;
 static size_t gLastCalibratedGNTotal = 0;
 static uint32_t gLastCalibratedDocGen = 0;
 static uint32_t gDocGeneration = 0;
+static NSString *gExactDBPath = nil;
+static NSString *gExactDocID = nil;
+static NSArray<PRGN5PageMapEntry *> *gExactPageMap = nil;
+static size_t gExactCurrentGNPage = 0;
+static size_t gExactPDFPageCount = 0;
+static BOOL gHasExactMap = NO;
 static CFAbsoluteTime gLastStatePostTime = 0.0;
 static size_t gLastPostedDocPages = 0;
 static size_t gLastPostedCurrentPage = 0;
@@ -277,7 +293,8 @@ static void PRPostPageInfo(size_t gnCur,
                            size_t pdfTotal,
                            BOOL hasGN,
                            uint8_t autoOffset,
-                           BOOL hasAutoOffset) {
+                           BOOL hasAutoOffset,
+                           BOOL hasExactMap) {
     if (gPageInfoNotifyToken == 0) return;
     PRGN5PageInfo info;
     info.gnCurrentPage = (uint16_t)MIN(gnCur, (size_t)0xFFFF);
@@ -286,6 +303,7 @@ static void PRPostPageInfo(size_t gnCur,
     info.hasGNIndicator = hasGN;
     info.autoOffset = autoOffset;
     info.hasAutoOffset = hasAutoOffset;
+    info.hasExactMap = hasExactMap;
     uint64_t packed = PRGN5PackPageInfo(info);
     notify_set_state(gPageInfoNotifyToken, packed);
     notify_post(kPRGN5PageInfoNotification.UTF8String);
@@ -655,7 +673,7 @@ static void PRScheduleAutoOffsetCalibration(void) {
                 os_unfair_lock_unlock(&gPRLock);
 
                 if (shouldPost) {
-                    PRPostPageInfo(curGN, curGNTot, curPDFTot, curHasGN, (uint8_t)bestOffset, YES);
+                    PRPostPageInfo(curGN, curGNTot, curPDFTot, curHasGN, (uint8_t)bestOffset, YES, NO);
                 }
             }
         } @catch (NSException *ex) {
@@ -666,6 +684,406 @@ static void PRScheduleAutoOffsetCalibration(void) {
             atomic_store(&gIsCalibratingOffset, false);
         }
     });
+}
+
+#pragma mark - Exact GoodNotes Database Page Map (projection.sqlite, read-only)
+
+static NSString *PRFindProjectionSQLitePath(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+
+    os_unfair_lock_lock(&gPRLock);
+    NSString *cached = [gExactDBPath copy];
+    os_unfair_lock_unlock(&gPRLock);
+    if (cached.length > 0 && [fm fileExistsAtPath:cached]) {
+        return cached;
+    }
+
+    NSString *home = PRNormalizePath(NSHomeDirectory());
+    NSString *found = nil;
+
+    // 1. Scan open file descriptors first (handles both GN5 & GN6 container paths)
+    char pathBuf[PATH_MAX];
+    for (int fd = 3; fd < 512; fd++) {
+        memset(pathBuf, 0, sizeof(pathBuf));
+        if (fcntl(fd, F_GETPATH, pathBuf) != 0) continue;
+        if (pathBuf[0] == '\0') continue;
+        NSString *rawPath = [NSString stringWithUTF8String:pathBuf];
+        if (!rawPath) continue;
+        NSString *norm = PRNormalizePath(rawPath);
+        if ([norm hasSuffix:@"/projection.sqlite"] && [fm fileExistsAtPath:norm]) {
+            found = norm;
+            break;
+        }
+    }
+
+    // 2. Fallback to standard container paths
+    if (!found && home.length > 0) {
+        NSArray<NSString *> *directCandidates = @[
+            [home stringByAppendingPathComponent:@"Library/Databases/projection.sqlite"],
+            [home stringByAppendingPathComponent:@"Library/Application Support/projection.sqlite"],
+            [home stringByAppendingPathComponent:@"Documents/projection.sqlite"],
+        ];
+        for (NSString *cand in directCandidates) {
+            if ([fm fileExistsAtPath:cand]) {
+                found = cand;
+                break;
+            }
+        }
+    }
+
+    // 3. Shallow scan of Library/ (depth <= 3) if moved into a versioned subfolder
+    if (!found && home.length > 0) {
+        NSString *libDir = [home stringByAppendingPathComponent:@"Library"];
+        NSURL *libURL = [NSURL fileURLWithPath:libDir];
+        NSDirectoryEnumerator<NSURL *> *en = [fm enumeratorAtURL:libURL
+                                      includingPropertiesForKeys:@[NSURLIsDirectoryKey]
+                                                         options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                    errorHandler:nil];
+        NSUInteger inspected = 0;
+        for (NSURL *url in en) {
+            if (inspected >= 400) break;
+            inspected += 1;
+            if (en.level > 3) {
+                [en skipDescendants];
+                continue;
+            }
+            if ([url.lastPathComponent isEqualToString:@"projection.sqlite"]) {
+                found = PRNormalizePath(url.path);
+                break;
+            }
+        }
+    }
+
+    if (found.length > 0) {
+        os_unfair_lock_lock(&gPRLock);
+        gExactDBPath = found;
+        os_unfair_lock_unlock(&gPRLock);
+    }
+    return found;
+}
+
+static NSURL *PRResolveAttachmentURL(NSString *attPath, NSString *attID, NSURL *activePDFURL) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *home = PRNormalizePath(NSHomeDirectory());
+    NSString *pathLast = attPath.lastPathComponent;
+    NSString *activeLast = activePDFURL.lastPathComponent;
+
+    if (activePDFURL && activeLast.length > 0) {
+        if ((pathLast.length > 0 && [pathLast isEqualToString:activeLast]) ||
+            (attID.length > 0 && [attID isEqualToString:activeLast])) {
+            return activePDFURL;
+        }
+    }
+
+    NSMutableArray<NSString *> *cands = [NSMutableArray array];
+    if (attPath.length > 0 && [attPath hasPrefix:@"/"]) {
+        [cands addObject:attPath];
+    }
+    if (activePDFURL) {
+        NSString *dir = [activePDFURL.URLByDeletingLastPathComponent path];
+        if (pathLast.length > 0) [cands addObject:[dir stringByAppendingPathComponent:pathLast]];
+        if (attID.length > 0) [cands addObject:[dir stringByAppendingPathComponent:attID]];
+    }
+    if (home.length > 0) {
+        if (attPath.length > 0) {
+            [cands addObject:[home stringByAppendingPathComponent:[@"Library/Attachments" stringByAppendingPathComponent:attPath]]];
+            [cands addObject:[home stringByAppendingPathComponent:[@"Library" stringByAppendingPathComponent:attPath]]];
+            [cands addObject:[home stringByAppendingPathComponent:[@"Documents" stringByAppendingPathComponent:attPath]]];
+        }
+        if (pathLast.length > 0) {
+            [cands addObject:[home stringByAppendingPathComponent:[@"Library/Attachments" stringByAppendingPathComponent:pathLast]]];
+            [cands addObject:[home stringByAppendingPathComponent:[@"Documents" stringByAppendingPathComponent:pathLast]]];
+        }
+        if (attID.length > 0) {
+            [cands addObject:[home stringByAppendingPathComponent:[@"Library/Attachments" stringByAppendingPathComponent:attID]]];
+            [cands addObject:[home stringByAppendingPathComponent:[@"Documents" stringByAppendingPathComponent:attID]]];
+        }
+    }
+
+    for (NSString *cand in cands) {
+        if (cand.length > 0 && [fm fileExistsAtPath:cand]) {
+            return [NSURL fileURLWithPath:cand];
+        }
+    }
+    return nil;
+}
+
+static size_t PRQueryPDFPageCountQuietly(NSURL *url, NSMutableDictionary<NSURL *, NSNumber *> *cache) {
+    if (!url) return 0;
+    NSNumber *cached = cache[url];
+    if (cached) return (size_t)cached.unsignedLongLongValue;
+
+    size_t pages = 0;
+    BOOL prevOwn = gPRInOwnRender;
+    gPRInOwnRender = YES;
+    CGPDFDocumentRef doc = CGPDFDocumentCreateWithURL((__bridge CFURLRef)url);
+    if (doc) {
+        pages = CGPDFDocumentGetNumberOfPages(doc);
+        CGPDFDocumentRelease(doc);
+    }
+    gPRInOwnRender = prevOwn;
+    cache[url] = @(pages);
+    return pages;
+}
+
+static NSString *PRSQLiteTextColumn(sqlite3_stmt *stmt, int col) {
+    const unsigned char *txt = sqlite3_column_text(stmt, col);
+    if (!txt) return nil;
+    return [NSString stringWithUTF8String:(const char *)txt];
+}
+
+static BOOL PRRefreshExactPageMap(void) {
+    NSString *dbPath = PRFindProjectionSQLitePath();
+    if (dbPath.length == 0) return NO;
+
+    os_unfair_lock_lock(&gPRLock);
+    NSURL *activeURL = [gActiveURL copy];
+    size_t hintGNTotal = gLastDisplayTotal;
+    os_unfair_lock_unlock(&gPRLock);
+
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(dbPath.UTF8String, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, NULL) != SQLITE_OK || !db) {
+        if (db) sqlite3_close(db);
+        return NO;
+    }
+    sqlite3_busy_timeout(db, 200);
+
+    BOOL success = NO;
+    @try {
+        NSString *docID = nil;
+
+        // 1. Match active PDF URL basename against attachments table
+        NSString *activeKey = activeURL.lastPathComponent;
+        if (activeKey.length > 0) {
+            const char *sqlFindDoc =
+                "SELECT a.document_id, "
+                "COALESCE(d.deleted, 0) AS is_del, "
+                "(SELECT COUNT(*) FROM pages p WHERE p.document_id = a.document_id AND p.deleted = 0) AS pcnt, "
+                "COALESCE((SELECT MAX(updated_at_timestamp) FROM useridentity_to_current_page_position u WHERE u.document_id = a.document_id), "
+                "         (SELECT updated_at FROM document_states ds WHERE ds.id = a.document_id), 0) AS last_ts "
+                "FROM attachments a "
+                "LEFT JOIN documents d ON d.id = a.document_id "
+                "WHERE a.path = ?1 OR a.id = ?1 OR a.path LIKE '%' || ?1 "
+                "GROUP BY a.document_id "
+                "ORDER BY is_del ASC, last_ts DESC "
+                "LIMIT 8";
+            sqlite3_stmt *stmt = NULL;
+            if (sqlite3_prepare_v2(db, sqlFindDoc, -1, &stmt, NULL) == SQLITE_OK) {
+                sqlite3_bind_text(stmt, 1, activeKey.UTF8String, -1, SQLITE_TRANSIENT);
+                NSString *firstDocID = nil;
+                NSString *exactCountMatchDocID = nil;
+                while (sqlite3_step(stmt) == SQLITE_ROW) {
+                    NSString *candID = PRSQLiteTextColumn(stmt, 0);
+                    sqlite3_int64 isDel = sqlite3_column_int64(stmt, 1);
+                    sqlite3_int64 pcnt = sqlite3_column_int64(stmt, 2);
+                    if (candID.length == 0) continue;
+                    if (!firstDocID) firstDocID = candID;
+                    if (!exactCountMatchDocID && isDel == 0 && hintGNTotal > 0 && (size_t)pcnt == hintGNTotal) {
+                        exactCountMatchDocID = candID;
+                    }
+                }
+                sqlite3_finalize(stmt);
+                docID = exactCountMatchDocID ?: firstDocID;
+            }
+        }
+
+        // 2. Fallback: most recently viewed document in GoodNotes DB
+        if (docID.length == 0) {
+            const char *sqlRecent =
+                "SELECT document_id FROM useridentity_to_current_page_position "
+                "ORDER BY updated_at_timestamp DESC LIMIT 1";
+            sqlite3_stmt *stmt = NULL;
+            if (sqlite3_prepare_v2(db, sqlRecent, -1, &stmt, NULL) == SQLITE_OK) {
+                if (sqlite3_step(stmt) == SQLITE_ROW) {
+                    docID = PRSQLiteTextColumn(stmt, 0);
+                }
+                sqlite3_finalize(stmt);
+            }
+        }
+        if (docID.length == 0) {
+            const char *sqlRecentDS =
+                "SELECT id FROM document_states ORDER BY updated_at DESC LIMIT 1";
+            sqlite3_stmt *stmt = NULL;
+            if (sqlite3_prepare_v2(db, sqlRecentDS, -1, &stmt, NULL) == SQLITE_OK) {
+                if (sqlite3_step(stmt) == SQLITE_ROW) {
+                    docID = PRSQLiteTextColumn(stmt, 0);
+                }
+                sqlite3_finalize(stmt);
+            }
+        }
+
+        if (docID.length == 0) return NO;
+
+        // 3. Detect whether this DB stores 0-based page_number globally
+        BOOL dbHasZeroPageNumber = NO;
+        {
+            const char *sqlZero =
+                "SELECT 1 FROM templates WHERE attachment_id IS NOT NULL AND page_number = 0 LIMIT 1";
+            sqlite3_stmt *stmt = NULL;
+            if (sqlite3_prepare_v2(db, sqlZero, -1, &stmt, NULL) == SQLITE_OK) {
+                if (sqlite3_step(stmt) == SQLITE_ROW) {
+                    dbHasZeroPageNumber = YES;
+                }
+                sqlite3_finalize(stmt);
+            }
+        }
+
+        // 4. Load ordered GoodNotes pages -> template -> PDF attachment & page_number
+        const char *sqlPages =
+            "SELECT pages.id, templates.attachment_id, templates.page_number, attachments.path "
+            "FROM pages "
+            "LEFT JOIN templates ON templates.id = pages.template_id "
+            "LEFT JOIN attachments ON attachments.id = templates.attachment_id "
+            "WHERE pages.document_id = ?1 AND pages.deleted = 0 "
+            "ORDER BY pages.position ASC";
+        sqlite3_stmt *stmt = NULL;
+        if (sqlite3_prepare_v2(db, sqlPages, -1, &stmt, NULL) != SQLITE_OK) {
+            return NO;
+        }
+        sqlite3_bind_text(stmt, 1, docID.UTF8String, -1, SQLITE_TRANSIENT);
+
+        NSMutableArray<PRGN5PageMapEntry *> *entries = [NSMutableArray array];
+        NSMutableArray<NSNumber *> *rawPageNums = [NSMutableArray array];
+        NSMutableDictionary<NSURL *, NSNumber *> *minPerURL = [NSMutableDictionary dictionary];
+        NSMutableDictionary<NSURL *, NSNumber *> *maxPerURL = [NSMutableDictionary dictionary];
+        NSMutableDictionary<NSString *, NSURL *> *resolvedURLCache = [NSMutableDictionary dictionary];
+        NSMutableDictionary<NSURL *, NSNumber *> *pdfCountCache = [NSMutableDictionary dictionary];
+
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            NSString *pageID = PRSQLiteTextColumn(stmt, 0) ?: @"";
+            NSString *attID = PRSQLiteTextColumn(stmt, 1);
+            BOOL hasPageNum = (sqlite3_column_type(stmt, 2) != SQLITE_NULL);
+            NSInteger rawNum = hasPageNum ? (NSInteger)sqlite3_column_int64(stmt, 2) : -1;
+            NSString *attPath = PRSQLiteTextColumn(stmt, 3);
+
+            NSURL *attURL = nil;
+            if (attID.length > 0 && hasPageNum && rawNum >= 0) {
+                NSString *cacheKey = [NSString stringWithFormat:@"%@|%@", attID, attPath ?: @""];
+                attURL = resolvedURLCache[cacheKey];
+                if (!attURL) {
+                    attURL = PRResolveAttachmentURL(attPath, attID, activeURL);
+                    if (attURL) {
+                        resolvedURLCache[cacheKey] = attURL;
+                    }
+                }
+            }
+
+            PRGN5PageMapEntry *entry = [[PRGN5PageMapEntry alloc] init];
+            entry.pageID = pageID;
+            entry.attachmentURL = attURL;
+            entry.pdfPage1Based = 0;
+            [entries addObject:entry];
+            [rawPageNums addObject:(attURL && rawNum >= 0) ? @(rawNum) : @(-1)];
+
+            if (attURL && rawNum >= 0) {
+                NSNumber *prevMin = minPerURL[attURL];
+                if (!prevMin || rawNum < prevMin.integerValue) minPerURL[attURL] = @(rawNum);
+                NSNumber *prevMax = maxPerURL[attURL];
+                if (!prevMax || rawNum > prevMax.integerValue) maxPerURL[attURL] = @(rawNum);
+            }
+        }
+        sqlite3_finalize(stmt);
+
+        if (entries.count == 0) return NO;
+
+        // 5. Convert each attachment's raw page_number to exact 1-based PDF page index
+        NSMutableDictionary<NSURL *, NSNumber *> *zeroBasedPerURL = [NSMutableDictionary dictionary];
+        for (NSURL *u in minPerURL) {
+            NSInteger minN = minPerURL[u].integerValue;
+            NSInteger maxN = maxPerURL[u].integerValue;
+            size_t pdfPages = PRQueryPDFPageCountQuietly(u, pdfCountCache);
+            BOOL isZero = NO;
+            if (minN == 0) {
+                isZero = YES;
+            } else if (pdfPages > 0 && maxN == (NSInteger)pdfPages) {
+                isZero = NO;
+            } else if (pdfPages > 0 && maxN == (NSInteger)pdfPages - 1) {
+                isZero = YES;
+            } else if (dbHasZeroPageNumber) {
+                isZero = YES;
+            }
+            zeroBasedPerURL[u] = @(isZero);
+        }
+
+        size_t pdfBackedCount = 0;
+        NSURL *firstPDFURL = nil;
+        size_t firstPDFTotal = 0;
+        for (NSUInteger i = 0; i < entries.count; i++) {
+            PRGN5PageMapEntry *entry = entries[i];
+            NSInteger rawNum = rawPageNums[i].integerValue;
+            if (entry.attachmentURL && rawNum >= 0) {
+                BOOL isZero = zeroBasedPerURL[entry.attachmentURL].boolValue;
+                size_t p1 = (size_t)(isZero ? (rawNum + 1) : rawNum);
+                size_t maxPDF = PRQueryPDFPageCountQuietly(entry.attachmentURL, pdfCountCache);
+                if (p1 >= 1 && (maxPDF == 0 || p1 <= maxPDF)) {
+                    entry.pdfPage1Based = p1;
+                    pdfBackedCount += 1;
+                    if (!firstPDFURL) {
+                        firstPDFURL = entry.attachmentURL;
+                        firstPDFTotal = maxPDF;
+                    }
+                }
+            }
+        }
+
+        if (pdfBackedCount == 0) return NO;
+
+        // 6. Resolve current GoodNotes page ID from DB if available
+        NSString *currentPageID = nil;
+        {
+            const char *sqlCur =
+                "SELECT current_page_id FROM useridentity_to_current_page_position "
+                "WHERE document_id = ?1 ORDER BY updated_at_timestamp DESC LIMIT 1";
+            sqlite3_stmt *curStmt = NULL;
+            if (sqlite3_prepare_v2(db, sqlCur, -1, &curStmt, NULL) == SQLITE_OK) {
+                sqlite3_bind_text(curStmt, 1, docID.UTF8String, -1, SQLITE_TRANSIENT);
+                if (sqlite3_step(curStmt) == SQLITE_ROW) {
+                    currentPageID = PRSQLiteTextColumn(curStmt, 0);
+                }
+                sqlite3_finalize(curStmt);
+            }
+        }
+        if (currentPageID.length == 0) {
+            const char *sqlCurDS =
+                "SELECT current_page_id FROM document_states WHERE id = ?1 LIMIT 1";
+            sqlite3_stmt *curStmt = NULL;
+            if (sqlite3_prepare_v2(db, sqlCurDS, -1, &curStmt, NULL) == SQLITE_OK) {
+                sqlite3_bind_text(curStmt, 1, docID.UTF8String, -1, SQLITE_TRANSIENT);
+                if (sqlite3_step(curStmt) == SQLITE_ROW) {
+                    currentPageID = PRSQLiteTextColumn(curStmt, 0);
+                }
+                sqlite3_finalize(curStmt);
+            }
+        }
+
+        size_t exactCurGN = 0;
+        if (currentPageID.length > 0) {
+            for (NSUInteger i = 0; i < entries.count; i++) {
+                if ([entries[i].pageID isEqualToString:currentPageID]) {
+                    exactCurGN = (size_t)i + 1;
+                    break;
+                }
+            }
+        }
+
+        os_unfair_lock_lock(&gPRLock);
+        gExactDocID = docID;
+        gExactPageMap = [entries copy];
+        gExactCurrentGNPage = exactCurGN;
+        gExactPDFPageCount = pdfBackedCount;
+        gHasExactMap = YES;
+        if (!gActiveHasDoc || (!gActiveURL && firstPDFURL)) {
+            gActiveHasDoc = YES;
+            if (!gActiveURL && firstPDFURL) gActiveURL = firstPDFURL;
+            if (gActiveTotalPages == 0 && firstPDFTotal > 0) gActiveTotalPages = firstPDFTotal;
+        }
+        os_unfair_lock_unlock(&gPRLock);
+
+        success = YES;
+    } @finally {
+        sqlite3_close(db);
+    }
+    return success;
 }
 
 static void PRPostSnapshotIdleState(BOOL allowFallbackScan) {
@@ -679,6 +1097,7 @@ static void PRPostSnapshotIdleState(BOOL allowFallbackScan) {
     }
     if (allowFallbackScan) {
         PRRefreshVisiblePageIndicator();
+        PRRefreshExactPageMap();
     }
 
     os_unfair_lock_lock(&gPRLock);
@@ -692,13 +1111,36 @@ static void PRPostSnapshotIdleState(BOOL allowFallbackScan) {
     size_t gnTotal = gLastDisplayTotal;
     BOOL hasAuto = gHasAutoOffset;
     uint8_t autoOff = gLastAutoOffset;
+    BOOL hasExact = gHasExactMap;
+    size_t exactTotal = gExactPageMap.count;
+    size_t exactCur = gExactCurrentGNPage;
+    size_t exactPDFCount = gExactPDFPageCount;
     os_unfair_lock_unlock(&gPRLock);
 
     if (atomic_load(&gIsExtracting)) {
         return;
     }
 
-    BOOL sendAuto = (hasAuto && hasGN && gnTotal > total && (size_t)autoOff <= (gnTotal - total));
+    if (hasExact && exactTotal > 0) {
+        hasGN = YES;
+        // Prefer live UILabel "X of Y" for current page if its total matches the DB page count
+        if (gnTotal == exactTotal && gnCur >= 1 && gnCur <= exactTotal) {
+            // keep gnCur from live indicator
+        } else if (exactCur >= 1 && exactCur <= exactTotal) {
+            gnCur = exactCur;
+        } else if (gnCur == 0 || gnCur > exactTotal) {
+            gnCur = 1;
+        }
+        gnTotal = exactTotal;
+        if (exactPDFCount > 0 && exactPDFCount != total) {
+            // Keep raw PDF page count when single PDF matches; for multi-PDF use exact PDF-backed count
+            if (total == 0 || exactPDFCount > total) {
+                total = exactPDFCount;
+            }
+        }
+    }
+
+    BOOL sendAuto = (!hasExact && hasAuto && hasGN && gnTotal > total && (size_t)autoOff <= (gnTotal - total));
 
     // If GoodNotes's displayed total matches the PDF page count (no added custom pages),
     // trust its exact "X of Y" indicator as the current viewing page!
@@ -710,7 +1152,7 @@ static void PRPostSnapshotIdleState(BOOL allowFallbackScan) {
     }
 
     PRPostDiag();
-    PRPostPageInfo(gnCur, gnTotal, total, hasGN, sendAuto ? autoOff : 0, sendAuto);
+    PRPostPageInfo(gnCur, gnTotal, total, hasGN, sendAuto ? autoOff : 0, sendAuto, hasExact);
     PRGN5Status status = hasDoc ? PRGN5StatusReady : PRGN5StatusNoPDF;
     PRPostState(status, PRGN5ErrorNone, total, reportedCurrent, 0, hasURL, hasProv);
 }
@@ -833,6 +1275,11 @@ static void PRConsiderDocument(CGPDFDocumentRef doc,
             gLastCalibratedGNCur = 0;
             gLastCalibratedGNTotal = 0;
             gLastCalibratedDocGen = 0;
+            gExactDocID = nil;
+            gExactPageMap = nil;
+            gExactCurrentGNPage = 0;
+            gExactPDFPageCount = 0;
+            gHasExactMap = NO;
         } else {
             if (!gActiveURL && mappedURL) gActiveURL = mappedURL;
             if (!gActiveProvider && mappedProv) {
@@ -1022,17 +1469,22 @@ static void PRRunExtractionCommand(PRGN5Command cmd) {
         PRScanOpenPDFFileDescriptors();
     }
 
+    PRRefreshExactPageMap();
+
     os_unfair_lock_lock(&gPRLock);
     BOOL hasDoc = gActiveHasDoc;
     NSURL *urlCopy = [gActiveURL copy];
     CGDataProviderRef provCopy = gActiveProvider ? CGDataProviderRetain(gActiveProvider) : NULL;
     size_t knownTotal = gActiveTotalPages;
+    BOOL hasExact = gHasExactMap;
+    NSArray<PRGN5PageMapEntry *> *exactMapCopy = hasExact ? [gExactPageMap copy] : nil;
     os_unfair_lock_unlock(&gPRLock);
 
+    BOOL useExactMap = (hasExact && exactMapCopy.count > 0 && (cmd.useGNPageNumbers || cmd.allPages));
     BOOL hadURL = (urlCopy != nil);
     BOOL hadProv = (provCopy != NULL);
 
-    if (!hasDoc || (!hadURL && !hadProv)) {
+    if (!useExactMap && (!hasDoc || (!hadURL && !hadProv))) {
         if (provCopy) CGDataProviderRelease(provCopy);
         PRPostDiag();
         PRPostState(PRGN5StatusError, PRGN5ErrorNoPDF, knownTotal, 0, 0, hadURL, hadProv);
@@ -1054,9 +1506,154 @@ static void PRRunExtractionCommand(PRGN5Command cmd) {
         atomic_store(&gIsExtracting, true);
         PDFDocument *pdfDoc = nil;
         CGPDFDocumentRef cgDoc = NULL;
+        NSMutableDictionary<NSURL *, NSValue *> *cgCache = nil;
+        NSMutableDictionary<NSURL *, PDFDocument *> *pdfCache = nil;
 
         @try {
             Class pdfDocCls = NSClassFromString(@"PDFDocument");
+
+            if (cmd.useOCR && (!NSClassFromString(@"VNRecognizeTextRequest") || !NSClassFromString(@"VNImageRequestHandler"))) {
+                PRPostState(PRGN5StatusError, PRGN5ErrorVisionUnavailable, useExactMap ? exactMapCopy.count : knownTotal, 0, 0, hadURL, hadProv);
+                return;
+            }
+
+            if (useExactMap) {
+                size_t totalGNPages = exactMapCopy.count;
+                size_t startPage = 1;
+                size_t endPage = totalGNPages;
+                if (!cmd.allPages) {
+                    if (cmd.startPage < 1 || cmd.endPage < 1 || cmd.startPage > totalGNPages || cmd.startPage > cmd.endPage) {
+                        PRPostState(PRGN5StatusError, PRGN5ErrorInvalidRange, totalGNPages, 0, 0, hadURL, hadProv);
+                        return;
+                    }
+                    startPage = cmd.startPage;
+                    endPage = MIN((size_t)cmd.endPage, totalGNPages);
+                }
+
+                cgCache = [NSMutableDictionary dictionary];
+                pdfCache = [NSMutableDictionary dictionary];
+                size_t totalToExtract = (endPage - startPage) + 1;
+                NSMutableString *combined = [NSMutableString string];
+                BOOL multiPage = (totalToExtract > 1);
+                size_t processedCount = 0;
+                size_t pdfExtractedCount = 0;
+                BOOL cancelled = NO;
+
+                PRPostState(PRGN5StatusWorking, PRGN5ErrorNone, totalGNPages, startPage, 0, YES, hadProv);
+
+                for (size_t gnP = startPage; gnP <= endPage; gnP++) {
+                    if (reqId != atomic_load(&gActiveRequestId)) {
+                        cancelled = YES;
+                        break;
+                    }
+
+                    @autoreleasepool {
+                        PRGN5PageMapEntry *entry = exactMapCopy[gnP - 1];
+                        NSURL *attURL = entry.attachmentURL;
+                        size_t pdfP = entry.pdfPage1Based;
+                        NSString *pageText = nil;
+
+                        if (attURL && pdfP >= 1) {
+                            if (cmd.useOCR) {
+                                NSValue *docVal = cgCache[attURL];
+                                CGPDFDocumentRef targetCG = docVal ? (CGPDFDocumentRef)docVal.pointerValue : NULL;
+                                if (!targetCG) {
+                                    gPRInOwnRender = YES;
+                                    targetCG = CGPDFDocumentCreateWithURL((__bridge CFURLRef)attURL);
+                                    gPRInOwnRender = NO;
+                                    if (targetCG) {
+                                        cgCache[attURL] = [NSValue valueWithPointer:targetCG];
+                                    }
+                                }
+                                if (targetCG) {
+                                    gPRInOwnRender = YES;
+                                    CGPDFPageRef cgPage = CGPDFDocumentGetPage(targetCG, pdfP);
+                                    gPRInOwnRender = NO;
+                                    CGImageRef img = PRRenderPDFPageToImage(cgPage, 2200.0);
+                                    BOOL visionOK = YES;
+                                    if (img) {
+                                        pageText = PRRecognizeTextFromCGImage(img, &visionOK);
+                                        CGImageRelease(img);
+                                    }
+                                    if (!visionOK) {
+                                        PRPostState(PRGN5StatusError, PRGN5ErrorVisionUnavailable, totalGNPages, gnP, processedCount, YES, hadProv);
+                                        return;
+                                    }
+                                }
+                            } else if (pdfDocCls) {
+                                PDFDocument *targetPDF = pdfCache[attURL];
+                                if (!targetPDF) {
+                                    gPRInOwnRender = YES;
+                                    @try {
+                                        targetPDF = [(PDFDocument *)[pdfDocCls alloc] initWithURL:attURL];
+                                    } @finally {
+                                        gPRInOwnRender = NO;
+                                    }
+                                    if (targetPDF) {
+                                        pdfCache[attURL] = targetPDF;
+                                    }
+                                }
+                                if (targetPDF) {
+                                    gPRInOwnRender = YES;
+                                    @try {
+                                        PDFPage *pdfPage = [targetPDF pageAtIndex:(NSUInteger)(pdfP - 1)];
+                                        pageText = pdfPage.string;
+                                    } @finally {
+                                        gPRInOwnRender = NO;
+                                    }
+                                }
+                            }
+
+                            pdfExtractedCount += 1;
+                        }
+
+                        NSString *trimmed = [pageText stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                        if (trimmed.length > 0) {
+                            if (combined.length > 0) {
+                                [combined appendString:@"\n\n"];
+                            }
+                            if (multiPage) {
+                                if (pdfP != gnP) {
+                                    [combined appendFormat:@"--- Page %zu (PDF p.%zu) ---\n", gnP, pdfP];
+                                } else {
+                                    [combined appendFormat:@"--- Page %zu ---\n", gnP];
+                                }
+                            }
+                            [combined appendString:trimmed];
+                        }
+
+                        processedCount += 1;
+                        BOOL shouldPostProgress = cmd.useOCR || (processedCount == 1) || (processedCount == totalToExtract) || ((processedCount % 5) == 0);
+                        if (shouldPostProgress) {
+                            PRPostState(PRGN5StatusWorking, PRGN5ErrorNone, totalGNPages, gnP, processedCount, YES, hadProv);
+                        }
+                    }
+                }
+
+                if (cancelled) {
+                    PRPostState(PRGN5StatusCancelled, PRGN5ErrorNone, totalGNPages, 0, processedCount, YES, hadProv);
+                    return;
+                }
+
+                NSString *finalText = [combined stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                if (finalText.length == 0) {
+                    PRPostState(PRGN5StatusError, PRGN5ErrorEmptyText, totalGNPages, endPage, processedCount, YES, hadProv);
+                    return;
+                }
+
+                dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [UIPasteboard generalPasteboard].string = finalText;
+                    dispatch_semaphore_signal(sem);
+                });
+                dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)));
+
+                uint32_t charCount = (uint32_t)MIN(finalText.length, (NSUInteger)UINT32_MAX);
+                PRPostResult(charCount, (uint16_t)MIN(pdfExtractedCount, (size_t)0xFFFF), cmd.useOCR, (uint16_t)MIN(totalToExtract, (size_t)0x7FFF));
+                PRPostState(PRGN5StatusDone, PRGN5ErrorNone, totalGNPages, endPage, processedCount, YES, hadProv);
+                return;
+            }
+
             gPRInOwnRender = YES;
             @try {
                 if (urlCopy) {
@@ -1106,10 +1703,6 @@ static void PRRunExtractionCommand(PRGN5Command cmd) {
 
             if (cmd.useOCR && !cgDoc) {
                 PRPostState(PRGN5StatusError, PRGN5ErrorReadFailed, totalPages, 0, 0, hadURL, hadProv);
-                return;
-            }
-            if (cmd.useOCR && (!NSClassFromString(@"VNRecognizeTextRequest") || !NSClassFromString(@"VNImageRequestHandler"))) {
-                PRPostState(PRGN5StatusError, PRGN5ErrorVisionUnavailable, totalPages, 0, 0, hadURL, hadProv);
                 return;
             }
 
@@ -1199,6 +1792,12 @@ static void PRRunExtractionCommand(PRGN5Command cmd) {
         } @finally {
             gPRInOwnRender = YES;
             if (cgDoc) CGPDFDocumentRelease(cgDoc);
+            if (cgCache) {
+                for (NSValue *val in cgCache.allValues) {
+                    CGPDFDocumentRef d = (CGPDFDocumentRef)val.pointerValue;
+                    if (d) CGPDFDocumentRelease(d);
+                }
+            }
             gPRInOwnRender = NO;
             if (provCopy) CGDataProviderRelease(provCopy);
             atomic_store(&gIsExtracting, false);
@@ -1223,10 +1822,16 @@ static void PRGN5StartBridge(void) {
         if (notify_get_state(token, &raw) != NOTIFY_STATUS_OK) return;
         PRGN5Command cmd = PRGN5UnpackCommand(raw);
         switch (cmd.action) {
-            case PRGN5ActionPing:
+            case PRGN5ActionPing: {
                 PRPostSnapshotIdleState(YES);
-                PRScheduleAutoOffsetCalibration();
+                os_unfair_lock_lock(&gPRLock);
+                BOOL exactReady = (gHasExactMap && gExactPageMap.count > 0);
+                os_unfair_lock_unlock(&gPRLock);
+                if (!exactReady) {
+                    PRScheduleAutoOffsetCalibration();
+                }
                 break;
+            }
             case PRGN5ActionExtract:
                 PRRunExtractionCommand(cmd);
                 break;
