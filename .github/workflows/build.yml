@@ -143,9 +143,9 @@ jobs:
           Floating transparent segmented Pomodoro timer tweak for **jailbroken iOS / iPadOS (Dopamine rootless, \`iphoneos-arm64\`, iOS 15.0–17.2+)**.
 
           ### What's New in ${GITHUB_REF_NAME}
-          - **Improved GoodNotes 5 PDF Detection (v1.0.9):** Now hooks \`CGPDFDocumentCreateWithURL\`, \`CGPDFDocumentCreateWithProvider\`, \`CGPDFDocumentGetPage\`, \`CGContextDrawPDFPage\`, \`CGContextDrawPDFPageWithOptions\`, and \`PDFDocument\` (when present), plus an open file-descriptor (\`F_GETPATH\`) \`%PDF-\` fallback scan (normalized for \`/private/var\`) and compact diagnostic counts if no PDF is matched.
-          - **GoodNotes 5 PDF Text Copy & OCR Tool:** Double-tap the floating ring and tap the **PDF scanner icon** next to \`▾\` to copy text from the PDF currently open in **GoodNotes 5** (All Pages or From–To range + optional on-device Vision OCR).
-          - **Per-Preset Timer Progress Preservation:** Switching presets (or editing look settings while paused) saves and restores each preset's paused progress independently.
+          - **Fixed GoodNotes 5 Page Numbering (v1.0.10):** Stopped background page prefetches (\`CGPDFDocumentGetPage\`) and small thumbnails (< 420 px) from scrambling the current viewing page number. Reads GoodNotes 5's visible \`"X of Y"\` page indicator directly when available.
+          - **Added Pages Clarity:** Clearly separates the original imported PDF page count from custom pages added inside GoodNotes 5 (e.g. \`PDF: 76 pages (+3 GN5 pages) · Viewing GN5 p. 48 of 79\`), since GoodNotes stores added pages separately from the original PDF file.
+          - Includes **GoodNotes 5 PDF Text Copy / Vision OCR Tool**, **Per-Preset Timer Progress Preservation**, **Past Days History**, and **Elapsed Study Time on Skip**.
 
           ### Install
           1. Download \`${DEB_NAME}\`.

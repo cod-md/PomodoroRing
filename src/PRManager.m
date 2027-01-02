@@ -142,12 +142,15 @@ static NSString * const kPRTimerStatePath = @"/var/mobile/Library/Preferences/co
 @property (nonatomic, assign) int gn5StateNotifyToken;
 @property (nonatomic, assign) int gn5ResultNotifyToken;
 @property (nonatomic, assign) int gn5DiagNotifyToken;
+@property (nonatomic, assign) int gn5PageInfoNotifyToken;
 @property (nonatomic, assign) uint32_t gn5RequestCounter;
 @property (nonatomic, assign) NSUInteger gn5PingToken;
 @property (nonatomic, assign) BOOL gn5GotReply;
 @property (nonatomic, assign) PRGN5State gn5LastState;
 @property (nonatomic, assign) BOOL gn5HasDiag;
 @property (nonatomic, assign) PRGN5Diag gn5LastDiag;
+@property (nonatomic, assign) BOOL gn5HasPageInfo;
+@property (nonatomic, assign) PRGN5PageInfo gn5LastPageInfo;
 @property (nonatomic, assign) BOOL started;
 @property (nonatomic, assign) BOOL isAnimatingVisibility;
 @property (nonatomic, assign) NSUInteger visibilityAnimToken;
@@ -242,6 +245,12 @@ static NSString * const kPRTimerStatePath = @"/var/mobile/Library/Preferences/co
         uint64_t raw = 0;
         if (notify_get_state(token, &raw) == NOTIFY_STATUS_OK) {
             [weakSelf handleGN5DiagUpdate:PRGN5UnpackDiag(raw)];
+        }
+    });
+    notify_register_dispatch(kPRGN5PageInfoNotification.UTF8String, &_gn5PageInfoNotifyToken, dispatch_get_main_queue(), ^(int token) {
+        uint64_t raw = 0;
+        if (notify_get_state(token, &raw) == NOTIFY_STATUS_OK) {
+            [weakSelf handleGN5PageInfoUpdate:PRGN5UnpackPageInfo(raw)];
         }
     });
 }
@@ -1204,6 +1213,14 @@ static NSString * const kPRTimerStatePath = @"/var/mobile/Library/Preferences/co
     self.gn5LastDiag = diag;
     if (self.pdfCopyView && !self.pdfCopyView.hidden) {
         [self.pdfCopyView updateWithDiag:diag];
+    }
+}
+
+- (void)handleGN5PageInfoUpdate:(PRGN5PageInfo)info {
+    self.gn5HasPageInfo = YES;
+    self.gn5LastPageInfo = info;
+    if (self.pdfCopyView && !self.pdfCopyView.hidden) {
+        [self.pdfCopyView updateWithPageInfo:info];
     }
 }
 

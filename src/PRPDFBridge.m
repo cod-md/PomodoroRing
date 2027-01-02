@@ -5,6 +5,7 @@ NSString * const kPRGN5CommandNotification = @"com.codmd.pomodororing/gn5-cmd";
 NSString * const kPRGN5StateNotification = @"com.codmd.pomodororing/gn5-state";
 NSString * const kPRGN5ResultNotification = @"com.codmd.pomodororing/gn5-result";
 NSString * const kPRGN5DiagNotification = @"com.codmd.pomodororing/gn5-diag";
+NSString * const kPRGN5PageInfoNotification = @"com.codmd.pomodororing/gn5-pageinfo";
 NSString * const kPRPDFUseOCRDefaultsKey = @"com.codmd.pomodororing.pdfUseOCR";
 
 uint64_t PRGN5PackCommand(PRGN5Command cmd) {
@@ -95,4 +96,22 @@ PRGN5Diag PRGN5UnpackDiag(uint64_t raw) {
     diag.fdScanHits = (uint8_t)((raw >> 40) & 0xFFULL);
     diag.attachPDFCount = (uint16_t)((raw >> 48) & 0xFFFFULL);
     return diag;
+}
+
+uint64_t PRGN5PackPageInfo(PRGN5PageInfo info) {
+    uint64_t raw = 0;
+    raw |= ((uint64_t)info.gnCurrentPage & 0xFFFFULL) << 0;
+    raw |= ((uint64_t)info.gnTotalPages & 0xFFFFULL) << 16;
+    raw |= ((uint64_t)info.pdfTotalPages & 0xFFFFULL) << 32;
+    if (info.hasGNIndicator) raw |= (1ULL << 48);
+    return raw;
+}
+
+PRGN5PageInfo PRGN5UnpackPageInfo(uint64_t raw) {
+    PRGN5PageInfo info;
+    info.gnCurrentPage = (uint16_t)((raw >> 0) & 0xFFFFULL);
+    info.gnTotalPages = (uint16_t)((raw >> 16) & 0xFFFFULL);
+    info.pdfTotalPages = (uint16_t)((raw >> 32) & 0xFFFFULL);
+    info.hasGNIndicator = (raw & (1ULL << 48)) != 0;
+    return info;
 }

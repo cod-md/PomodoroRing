@@ -29,6 +29,9 @@ static CGDataProviderRef gActiveProvider = NULL; // retained
 static size_t gActiveTotalPages = 0;
 static size_t gActiveCurrentPage = 0;
 static BOOL gActiveHasDoc = NO;
+static size_t gLastDisplayCurrent = 0;
+static size_t gLastDisplayTotal = 0;
+static BOOL gHasDisplayIndicator = NO;
 static CFAbsoluteTime gLastStatePostTime = 0.0;
 static size_t gLastPostedDocPages = 0;
 static size_t gLastPostedCurrentPage = 0;
@@ -49,6 +52,7 @@ static int gCmdNotifyToken = 0;
 static int gStateNotifyToken = 0;
 static int gResultNotifyToken = 0;
 static int gDiagNotifyToken = 0;
+static int gPageInfoNotifyToken = 0;
 static dispatch_queue_t gExtractQueue = nil;
 static dispatch_queue_t gNotifyQueue = nil;
 static _Atomic(uint32_t) gActiveRequestId = 0;
@@ -255,6 +259,102 @@ static void PRScanOpenPDFFileDescriptors(void) {
     }
 }
 
+static void PRPostPageInfo(size_t gnCur, size_t gnTotal, size_t pdfTotal, BOOL hasGN) {
+    if (gPageInfoNotifyToken == 0) return;
+    PRGN5PageInfo info;
+    info.gnCurrentPage = (uint16_t)MIN(gnCur, (size_t)0xFFFF);
+    info.gnTotalPages = (uint16_t)MIN(gnTotal, (size_t)0xFFFF);
+    info.pdfTotalPages = (uint16_t)MIN(pdfTotal, (size_t)0xFFFF);
+    info.hasGNIndicator = hasGN;
+    uint64_t packed = PRGN5PackPageInfo(info);
+    notify_set_state(gPageInfoNotifyToken, packed);
+    notify_post(kPRGN5PageInfoNotification.UTF8String);
+}
+
+static BOOL PRParsePageIndicatorText(NSString *raw, size_t *outCur, size_t *outTotal) {
+    if (!raw) return NO;
+    NSString *text = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (text.length < 3 || text.length > 24) return NO;
+
+    static NSRegularExpression *regex = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        regex = [NSRegularExpression regularExpressionWithPattern:@"^(\\d{1,5})\\s*(?:of|/)\\s*(\\d{1,5})$"
+                                                        options:NSRegularExpressionCaseInsensitive
+                                                          error:nil];
+    });
+    if (!regex) return NO;
+    NSTextCheckingResult *match = [regex firstMatchInString:text options:0 range:NSMakeRange(0, text.length)];
+    if (!match || match.numberOfRanges < 3) return NO;
+
+    NSInteger cur = [[text substringWithRange:[match rangeAtIndex:1]] integerValue];
+    NSInteger tot = [[text substringWithRange:[match rangeAtIndex:2]] integerValue];
+    if (cur < 1 || tot < 1 || cur > tot || tot > 50000) return NO;
+    if (outCur) *outCur = (size_t)cur;
+    if (outTotal) *outTotal = (size_t)tot;
+    return YES;
+}
+
+static BOOL PRFindPageIndicatorInView(UIView *view, NSInteger depth, size_t *outCur, size_t *outTotal) {
+    if (!view || view.hidden || view.alpha < 0.05 || depth > 14) return NO;
+    if ([view isKindOfClass:[UILabel class]]) {
+        UILabel *lbl = (UILabel *)view;
+        CGFloat fs = lbl.font.pointSize;
+        if (fs >= 8.0 && fs <= 22.0) {
+            if (PRParsePageIndicatorText(lbl.text, outCur, outTotal)) {
+                return YES;
+            }
+        }
+        return NO;
+    }
+    NSArray<UIView *> *subs = view.subviews;
+    for (NSInteger i = (NSInteger)subs.count - 1; i >= 0; i--) {
+        if (PRFindPageIndicatorInView(subs[i], depth + 1, outCur, outTotal)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static void PRRefreshVisiblePageIndicator(void) {
+    void (^scanBlock)(void) = ^{
+        size_t foundCur = 0;
+        size_t foundTotal = 0;
+        BOOL found = NO;
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            UIWindowScene *ws = (UIWindowScene *)scene;
+            if (ws.activationState != UISceneActivationStateForegroundActive) continue;
+            for (UIWindow *win in [ws.windows reverseObjectEnumerator]) {
+                if (win.hidden || win.alpha < 0.05) continue;
+                if (PRFindPageIndicatorInView(win, 0, &foundCur, &foundTotal)) {
+                    found = YES;
+                    break;
+                }
+            }
+            if (found) break;
+        }
+        if (found) {
+            os_unfair_lock_lock(&gPRLock);
+            gHasDisplayIndicator = YES;
+            gLastDisplayCurrent = foundCur;
+            gLastDisplayTotal = foundTotal;
+            os_unfair_lock_unlock(&gPRLock);
+        }
+    };
+
+    if ([NSThread isMainThread]) {
+        scanBlock();
+    } else {
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            scanBlock();
+            dispatch_semaphore_signal(sem);
+        });
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)));
+    }
+}
+
 static void PRPostSnapshotIdleState(BOOL allowFallbackScan) {
     os_unfair_lock_lock(&gPRLock);
     BOOL hasUsable = (gActiveHasDoc && (gActiveURL != nil || gActiveProvider != NULL));
@@ -264,6 +364,9 @@ static void PRPostSnapshotIdleState(BOOL allowFallbackScan) {
         PRScanOpenPDFFileDescriptors();
         PRRefreshAttachmentsPDFCount();
     }
+    if (allowFallbackScan) {
+        PRRefreshVisiblePageIndicator();
+    }
 
     os_unfair_lock_lock(&gPRLock);
     BOOL hasDoc = gActiveHasDoc;
@@ -271,14 +374,28 @@ static void PRPostSnapshotIdleState(BOOL allowFallbackScan) {
     size_t current = gActiveCurrentPage;
     BOOL hasURL = (gActiveURL != nil);
     BOOL hasProv = (gActiveProvider != NULL);
+    BOOL hasGN = gHasDisplayIndicator;
+    size_t gnCur = gLastDisplayCurrent;
+    size_t gnTotal = gLastDisplayTotal;
     os_unfair_lock_unlock(&gPRLock);
 
     if (atomic_load(&gIsExtracting)) {
         return;
     }
+
+    // If GoodNotes's displayed total matches the PDF page count (no added custom pages),
+    // trust its exact "X of Y" indicator as the current viewing page!
+    size_t reportedCurrent = current;
+    if (hasGN && total > 0 && gnTotal == total && gnCur >= 1 && gnCur <= total) {
+        reportedCurrent = gnCur;
+    } else if (reportedCurrent > total && total > 0) {
+        reportedCurrent = 1;
+    }
+
     PRPostDiag();
+    PRPostPageInfo(gnCur, gnTotal, total, hasGN);
     PRGN5Status status = hasDoc ? PRGN5StatusReady : PRGN5StatusNoPDF;
-    PRPostState(status, PRGN5ErrorNone, total, current, 0, hasURL, hasProv);
+    PRPostState(status, PRGN5ErrorNone, total, reportedCurrent, 0, hasURL, hasProv);
 }
 
 static void PRScheduleIdleStateBroadcast(void) {
@@ -376,9 +493,6 @@ static void PRConsiderDocument(CGPDFDocumentRef doc,
         shouldPromote = YES;
     } else if (candidateUsable && totalPages >= 2 && gActiveTotalPages <= 1) {
         shouldPromote = YES;
-    } else if (candidateUsable && totalPages >= 2 && !isExplicitDraw) {
-        // Prefer latest opened/accessed multi-page PDF document
-        shouldPromote = YES;
     }
 
     if (shouldPromote) {
@@ -392,6 +506,10 @@ static void PRConsiderDocument(CGPDFDocumentRef doc,
             }
             gActiveTotalPages = totalPages;
             gActiveHasDoc = YES;
+            gActiveCurrentPage = (pageNum >= 1 && pageNum <= totalPages && isExplicitDraw && isLargeDraw) ? pageNum : 0;
+            gHasDisplayIndicator = NO;
+            gLastDisplayCurrent = 0;
+            gLastDisplayTotal = 0;
         } else {
             if (!gActiveURL && mappedURL) gActiveURL = mappedURL;
             if (!gActiveProvider && mappedProv) {
@@ -400,8 +518,13 @@ static void PRConsiderDocument(CGPDFDocumentRef doc,
             if (totalPages > 0) gActiveTotalPages = totalPages;
         }
 
-        if (pageNum >= 1 && pageNum <= totalPages && (isLargeDraw || !isExplicitDraw || gActiveCurrentPage == 0)) {
-            gActiveCurrentPage = pageNum;
+        // Only update current page from real large page draws (never from prefetch/GetPage/thumbnails)
+        if (pageNum >= 1 && pageNum <= totalPages) {
+            if (isExplicitDraw && isLargeDraw) {
+                gActiveCurrentPage = pageNum;
+            } else if (gActiveCurrentPage == 0) {
+                gActiveCurrentPage = pageNum;
+            }
         } else if (gActiveCurrentPage == 0) {
             gActiveCurrentPage = 1;
         }
@@ -436,7 +559,7 @@ static void PRHandleDrawnPDFPage(CGContextRef ctx, CGPDFPageRef page) {
     if (ctx && CGBitmapContextGetData(ctx) != NULL) {
         size_t bw = CGBitmapContextGetWidth(ctx);
         size_t bh = CGBitmapContextGetHeight(ctx);
-        isLarge = (bw >= 240 || bh >= 240);
+        isLarge = (bw >= 420 || bh >= 420);
     }
 
     size_t pageNum = CGPDFPageGetPageNumber(page);
@@ -770,6 +893,7 @@ static void PRGN5StartBridge(void) {
     notify_register_check(kPRGN5StateNotification.UTF8String, &gStateNotifyToken);
     notify_register_check(kPRGN5ResultNotification.UTF8String, &gResultNotifyToken);
     notify_register_check(kPRGN5DiagNotification.UTF8String, &gDiagNotifyToken);
+    notify_register_check(kPRGN5PageInfoNotification.UTF8String, &gPageInfoNotifyToken);
 
     notify_register_dispatch(kPRGN5CommandNotification.UTF8String, &gCmdNotifyToken, gNotifyQueue, ^(int token) {
         uint64_t raw = 0;

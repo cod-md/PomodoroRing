@@ -25,6 +25,8 @@
 @property (nonatomic, assign) BOOL hasUserEditedRange;
 @property (nonatomic, assign) BOOL hasDiag;
 @property (nonatomic, assign) PRGN5Diag lastDiag;
+@property (nonatomic, assign) BOOL hasPageInfo;
+@property (nonatomic, assign) PRGN5PageInfo lastPageInfo;
 @end
 
 @implementation PRPDFCopyView
@@ -417,6 +419,37 @@
     }
 }
 
+- (void)updateWithPageInfo:(PRGN5PageInfo)info {
+    self.hasPageInfo = YES;
+    self.lastPageInfo = info;
+    if (self.pdfReachable && self.pdfReady && !self.isWorking && self.knownTotalPages > 0) {
+        self.statusLabel.text = [self readyStatusTextForTotal:self.knownTotalPages current:self.knownCurrentPage];
+    }
+}
+
+- (NSString *)readyStatusTextForTotal:(uint16_t)pdfTotal current:(uint16_t)pdfCurrent {
+    if (self.hasPageInfo && self.lastPageInfo.hasGNIndicator &&
+        self.lastPageInfo.gnTotalPages > 0 && self.lastPageInfo.gnCurrentPage > 0) {
+        uint16_t gnCur = self.lastPageInfo.gnCurrentPage;
+        uint16_t gnTot = self.lastPageInfo.gnTotalPages;
+        if (gnTot > pdfTotal) {
+            uint16_t extra = gnTot - pdfTotal;
+            NSString *extraNoun = (extra == 1) ? @"page" : @"pages";
+            return [NSString stringWithFormat:@"PDF: %u pages (+%u GN5 %@)\nViewing GN5 p. %u of %u",
+                    pdfTotal, extra, extraNoun, gnCur, gnTot];
+        }
+        if (gnTot == pdfTotal) {
+            return [NSString stringWithFormat:@"GoodNotes 5 PDF · %u pages (viewing p. %u)",
+                    pdfTotal, gnCur];
+        }
+    }
+    if (pdfCurrent >= 1 && pdfCurrent <= pdfTotal) {
+        return [NSString stringWithFormat:@"GoodNotes 5 PDF · %u pages (viewing p. %u)",
+                pdfTotal, pdfCurrent];
+    }
+    return [NSString stringWithFormat:@"GoodNotes 5 PDF · %u pages ready", pdfTotal];
+}
+
 - (void)updateWithGoodNotesState:(PRGN5State)state reachable:(BOOL)reachable {
     self.pdfReachable = reachable;
     if (!reachable) {
@@ -453,12 +486,12 @@
             self.pdfReady = usable;
             if (usable) {
                 self.statusDot.backgroundColor = [UIColor systemGreenColor];
-                if (state.currentPage >= 1 && state.currentPage <= state.totalPages) {
-                    self.statusLabel.text = [NSString stringWithFormat:@"GoodNotes 5 PDF · %u pages (viewing p. %u)",
-                                             state.totalPages, state.currentPage];
-                } else {
-                    self.statusLabel.text = [NSString stringWithFormat:@"GoodNotes 5 PDF · %u pages ready",
-                                             state.totalPages];
+                self.statusLabel.text = [self readyStatusTextForTotal:state.totalPages current:state.currentPage];
+                if (self.hasPageInfo && self.lastPageInfo.hasGNIndicator &&
+                    self.lastPageInfo.gnTotalPages > state.totalPages &&
+                    self.feedbackLabel.text.length == 0) {
+                    self.feedbackLabel.text = @"Added GN5 pages aren't in the raw PDF (use Copy Text tweak via Export → PDF to include them).";
+                    self.feedbackLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.65];
                 }
             } else {
                 self.statusDot.backgroundColor = [UIColor systemOrangeColor];

@@ -25,6 +25,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)updateWithGoodNotesState:(PRGN5State)state reachable:(BOOL)reachable;
 - (void)updateWithResult:(PRGN5Result)result state:(PRGN5State)state;
 - (void)updateWithDiag:(PRGN5Diag)diag;
+- (void)updateWithPageInfo:(PRGN5PageInfo)info;
 
 @end
 
