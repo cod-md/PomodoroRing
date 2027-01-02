@@ -793,28 +793,6 @@ static void PRGN5StartBridge(void) {
     PRPostSnapshotIdleState(NO);
 }
 
-#pragma mark - Dynamic CoreGraphics Options Hook
-
-typedef void (*PRDrawPDFOptsFn)(CGContextRef c, CGPDFPageRef page, CFDictionaryRef options);
-static PRDrawPDFOptsFn orig_CGContextDrawPDFPageWithOptions = NULL;
-
-static void hook_CGContextDrawPDFPageWithOptions(CGContextRef c, CGPDFPageRef page, CFDictionaryRef options) {
-    if (!gPRInOwnRender && page) {
-        atomic_fetch_add(&gHitDraw, 1);
-        PRHandleDrawnPDFPage(c, page);
-    }
-    if (orig_CGContextDrawPDFPageWithOptions) {
-        orig_CGContextDrawPDFPageWithOptions(c, page, options);
-    }
-}
-
-static void PRInstallDynamicCoreGraphicsHooks(void) {
-    void *sym = dlsym(RTLD_DEFAULT, "CGContextDrawPDFPageWithOptions");
-    if (sym) {
-        MSHookFunction(sym, (void *)hook_CGContextDrawPDFPageWithOptions, (void **)&orig_CGContextDrawPDFPageWithOptions);
-    }
-}
-
 #pragma mark - CoreGraphics Hooks (GoodNotes 5 Only)
 
 %group PRGoodNotesHooks
@@ -984,6 +962,29 @@ static void PRInstallDynamicCoreGraphicsHooks(void) {
 %end
 
 %end
+
+#pragma mark - Dynamic CoreGraphics Options Hook
+
+typedef void (*PRDrawPDFOptsFn)(CGContextRef c, CGPDFPageRef page, CFDictionaryRef options);
+static PRDrawPDFOptsFn orig_CGContextDrawPDFPageWithOptions = NULL;
+
+static void hook_CGContextDrawPDFPageWithOptions(CGContextRef c, CGPDFPageRef page, CFDictionaryRef options) {
+    if (!gPRInOwnRender && page) {
+        atomic_fetch_add(&gHitDraw, 1);
+        PRHandleDrawnPDFPage(c, page);
+    }
+    if (orig_CGContextDrawPDFPageWithOptions) {
+        orig_CGContextDrawPDFPageWithOptions(c, page, options);
+    }
+}
+
+static void PRInstallDynamicCoreGraphicsHooks(void) {
+    void *sym = dlsym(RTLD_DEFAULT, "CGContextDrawPDFPageWithOptions");
+    void *msHook = dlsym(RTLD_DEFAULT, "MSHookFunction");
+    if (sym && msHook) {
+        ((void (*)(void *, void *, void **))msHook)(sym, (void *)hook_CGContextDrawPDFPageWithOptions, (void **)&orig_CGContextDrawPDFPageWithOptions);
+    }
+}
 
 %ctor {
     NSString *bundleID = [NSBundle mainBundle].bundleIdentifier;
