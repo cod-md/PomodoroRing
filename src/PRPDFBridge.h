@@ -61,6 +61,10 @@ typedef struct {
     uint16_t totalToExtract; // lower 15 bits
 } PRGN5Result;
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 uint64_t PRGN5PackCommand(PRGN5Command cmd);
 PRGN5Command PRGN5UnpackCommand(uint64_t raw);
 
@@ -69,5 +73,9 @@ PRGN5State PRGN5UnpackState(uint64_t raw);
 
 uint64_t PRGN5PackResult(PRGN5Result result);
 PRGN5Result PRGN5UnpackResult(uint64_t raw);
+
+#ifdef __cplusplus
+}
+#endif
 
 NS_ASSUME_NONNULL_END
