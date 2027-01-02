@@ -104,6 +104,8 @@ uint64_t PRGN5PackPageInfo(PRGN5PageInfo info) {
     raw |= ((uint64_t)info.gnTotalPages & 0xFFFFULL) << 16;
     raw |= ((uint64_t)info.pdfTotalPages & 0xFFFFULL) << 32;
     if (info.hasGNIndicator) raw |= (1ULL << 48);
+    raw |= ((uint64_t)info.autoOffset & 0xFFULL) << 49;
+    if (info.hasAutoOffset) raw |= (1ULL << 57);
     return raw;
 }
 
@@ -113,5 +115,7 @@ PRGN5PageInfo PRGN5UnpackPageInfo(uint64_t raw) {
     info.gnTotalPages = (uint16_t)((raw >> 16) & 0xFFFFULL);
     info.pdfTotalPages = (uint16_t)((raw >> 32) & 0xFFFFULL);
     info.hasGNIndicator = (raw & (1ULL << 48)) != 0;
+    info.autoOffset = (uint8_t)((raw >> 49) & 0xFFULL);
+    info.hasAutoOffset = (raw & (1ULL << 57)) != 0;
     return info;
 }

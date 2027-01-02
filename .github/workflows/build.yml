@@ -143,7 +143,8 @@ jobs:
           Floating transparent segmented Pomodoro timer tweak for **jailbroken iOS / iPadOS (Dopamine rootless, \`iphoneos-arm64\`, iOS 15.0–17.2+)**.
 
           ### What's New in ${GITHUB_REF_NAME}
-          - **Added GoodNotes Pages Offset Control (v1.0.11):** When a GoodNotes 5 notebook has custom pages added beyond the original PDF, **Page Range** now shows an **Added before \`[- 0 +]\`** stepper with a live \`→ PDF X–Y\` preview so entering GoodNotes pages \`6–8\` with 1 added page before them copies the exact matching PDF pages \`5–7\`.
+          - **Automatic GoodNotes Pages Offset Detection (v1.0.12):** When a GoodNotes 5 notebook has custom pages added beyond the original PDF, PomodoroRing now automatically matches the visible page in GoodNotes 5 against the PDF (via fast on-device Vision text matching, with draw-page fallback for scanned PDFs) and auto-fills **Added before** with an \`(auto)\` indicator in the \`→ PDF X–Y (auto)\` preview.
+          - **Manual Override Still Available:** You can still adjust **Added before \`[- 0 +]\`** manually at any time if you're currently viewing a different section of the notebook than the range you want to copy.
           - **Tip:** For notebooks with added pages mixed *inside* your selection (or to include text/handwriting from added GoodNotes pages), use the standalone **Copy Text** tweak via **Select → Export → PDF → Copy Text**.
           - Includes **Stable GoodNotes 5 Page Numbering**, **PDF Text Copy / Vision OCR Tool**, **Per-Preset Timer Progress Preservation**, and **Past Days History**.
 

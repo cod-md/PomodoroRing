@@ -32,6 +32,12 @@ static BOOL gActiveHasDoc = NO;
 static size_t gLastDisplayCurrent = 0;
 static size_t gLastDisplayTotal = 0;
 static BOOL gHasDisplayIndicator = NO;
+static BOOL gHasAutoOffset = NO;
+static uint8_t gLastAutoOffset = 0;
+static size_t gLastCalibratedGNCur = 0;
+static size_t gLastCalibratedGNTotal = 0;
+static uint32_t gLastCalibratedDocGen = 0;
+static uint32_t gDocGeneration = 0;
 static CFAbsoluteTime gLastStatePostTime = 0.0;
 static size_t gLastPostedDocPages = 0;
 static size_t gLastPostedCurrentPage = 0;
@@ -57,6 +63,7 @@ static dispatch_queue_t gExtractQueue = nil;
 static dispatch_queue_t gNotifyQueue = nil;
 static _Atomic(uint32_t) gActiveRequestId = 0;
 static _Atomic(BOOL) gIsExtracting = false;
+static _Atomic(BOOL) gIsCalibratingOffset = false;
 static _Atomic(uint32_t) gStateSeq = 0;
 static BOOL gBridgeStarted = NO;
 
@@ -254,18 +261,31 @@ static void PRScanOpenPDFFileDescriptors(void) {
             gActiveTotalPages = bestPages;
             gActiveHasDoc = YES;
             if (gActiveCurrentPage == 0) gActiveCurrentPage = 1;
+            gDocGeneration += 1;
+            gHasAutoOffset = NO;
+            gLastAutoOffset = 0;
+            gLastCalibratedGNCur = 0;
+            gLastCalibratedGNTotal = 0;
+            gLastCalibratedDocGen = 0;
         }
         os_unfair_lock_unlock(&gPRLock);
     }
 }
 
-static void PRPostPageInfo(size_t gnCur, size_t gnTotal, size_t pdfTotal, BOOL hasGN) {
+static void PRPostPageInfo(size_t gnCur,
+                           size_t gnTotal,
+                           size_t pdfTotal,
+                           BOOL hasGN,
+                           uint8_t autoOffset,
+                           BOOL hasAutoOffset) {
     if (gPageInfoNotifyToken == 0) return;
     PRGN5PageInfo info;
     info.gnCurrentPage = (uint16_t)MIN(gnCur, (size_t)0xFFFF);
     info.gnTotalPages = (uint16_t)MIN(gnTotal, (size_t)0xFFFF);
     info.pdfTotalPages = (uint16_t)MIN(pdfTotal, (size_t)0xFFFF);
     info.hasGNIndicator = hasGN;
+    info.autoOffset = autoOffset;
+    info.hasAutoOffset = hasAutoOffset;
     uint64_t packed = PRGN5PackPageInfo(info);
     notify_set_state(gPageInfoNotifyToken, packed);
     notify_post(kPRGN5PageInfoNotification.UTF8String);
@@ -355,6 +375,299 @@ static void PRRefreshVisiblePageIndicator(void) {
     }
 }
 
+static CGImageRef PRSnapshotActiveWindowCenterCGImage(void) {
+    __block CGImageRef result = NULL;
+    void (^captureBlock)(void) = ^{
+        UIWindow *targetWin = nil;
+        CGFloat bestArea = 0.0;
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            UIWindowScene *ws = (UIWindowScene *)scene;
+            if (ws.activationState != UISceneActivationStateForegroundActive) continue;
+            for (UIWindow *win in ws.windows) {
+                if (win.hidden || win.alpha < 0.05) continue;
+                CGFloat area = win.bounds.size.width * win.bounds.size.height;
+                if (area > bestArea) {
+                    bestArea = area;
+                    targetWin = win;
+                }
+            }
+        }
+        if (!targetWin || targetWin.bounds.size.width < 120.0 || targetWin.bounds.size.height < 120.0) {
+            return;
+        }
+
+        UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+        fmt.scale = 1.0;
+        fmt.opaque = YES;
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:targetWin.bounds.size format:fmt];
+        BOOL prevOwn = gPRInOwnRender;
+        gPRInOwnRender = YES;
+        UIImage *img = nil;
+        @try {
+            img = [renderer imageWithActions:^(UIGraphicsImageRendererContext * _Nonnull rendererContext) {
+                [targetWin drawViewHierarchyInRect:targetWin.bounds afterScreenUpdates:NO];
+            }];
+        } @catch (NSException *ex) {
+            (void)ex;
+            img = nil;
+        } @finally {
+            gPRInOwnRender = prevOwn;
+        }
+
+        CGImageRef full = img.CGImage;
+        if (!full) return;
+
+        size_t fullW = CGImageGetWidth(full);
+        size_t fullH = CGImageGetHeight(full);
+        if (fullW < 64 || fullH < 64) return;
+
+        // Crop center band to exclude top toolbar, page pill, and peeking adjacent pages
+        CGRect crop = CGRectMake(floor((CGFloat)fullW * 0.06),
+                                 floor((CGFloat)fullH * 0.20),
+                                 floor((CGFloat)fullW * 0.88),
+                                 floor((CGFloat)fullH * 0.58));
+        crop = CGRectIntersection(CGRectIntegral(crop), CGRectMake(0, 0, (CGFloat)fullW, (CGFloat)fullH));
+        if (CGRectIsEmpty(crop) || crop.size.width < 32.0 || crop.size.height < 32.0) return;
+
+        result = CGImageCreateWithImageInRect(full, crop);
+    };
+
+    if ([NSThread isMainThread]) {
+        captureBlock();
+    } else {
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            captureBlock();
+            dispatch_semaphore_signal(sem);
+        });
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)));
+    }
+    return result;
+}
+
+static NSSet<NSString *> *PRTokenizeWordsForMatching(NSString *text, NSUInteger minLen) {
+    if (text.length == 0) return [NSSet set];
+    NSString *lower = text.lowercaseString;
+    NSCharacterSet *splitSet = [[NSCharacterSet alphanumericCharacterSet] invertedSet];
+    NSArray<NSString *> *parts = [lower componentsSeparatedByCharactersInSet:splitSet];
+    NSMutableSet<NSString *> *tokens = [NSMutableSet set];
+    for (NSString *part in parts) {
+        if (part.length >= minLen) {
+            [tokens addObject:part];
+        }
+    }
+    return tokens;
+}
+
+static NSString *PRRecognizeFastTextFromCGImage(CGImageRef image) {
+    if (!image) return @"";
+    Class reqClass = NSClassFromString(@"VNRecognizeTextRequest");
+    Class handlerClass = NSClassFromString(@"VNImageRequestHandler");
+    if (!reqClass || !handlerClass) return @"";
+
+    VNRecognizeTextRequest *request = (VNRecognizeTextRequest *)[[reqClass alloc] init];
+    request.recognitionLevel = VNRequestTextRecognitionLevelFast;
+    request.usesLanguageCorrection = NO;
+    if (@available(iOS 16.0, *)) {
+        if ([request respondsToSelector:@selector(setAutomaticallyDetectsLanguage:)]) {
+            request.automaticallyDetectsLanguage = YES;
+        }
+    }
+
+    NSError *err = nil;
+    VNImageRequestHandler *handler = [(VNImageRequestHandler *)[handlerClass alloc] initWithCGImage:image options:@{}];
+    BOOL ok = [handler performRequests:@[request] error:&err];
+    if (!ok || err) return @"";
+
+    NSArray<VNRecognizedTextObservation *> *obs = request.results;
+    if (obs.count == 0) return @"";
+
+    NSMutableString *out = [NSMutableString string];
+    for (VNRecognizedTextObservation *item in obs) {
+        VNRecognizedText *top = [[item topCandidates:1] firstObject];
+        if (top.string.length > 0) {
+            if (out.length > 0) [out appendString:@" "];
+            [out appendString:top.string];
+        }
+    }
+    return out;
+}
+
+static void PRScheduleAutoOffsetCalibration(void) {
+    if (!gExtractQueue) return;
+
+    os_unfair_lock_lock(&gPRLock);
+    BOOL hasDoc = gActiveHasDoc;
+    NSURL *urlCopy = [gActiveURL copy];
+    CGDataProviderRef provCopy = gActiveProvider ? CGDataProviderRetain(gActiveProvider) : NULL;
+    size_t pdfTotal = gActiveTotalPages;
+    size_t drawCur = gActiveCurrentPage;
+    BOOL hasGN = gHasDisplayIndicator;
+    size_t gnCur = gLastDisplayCurrent;
+    size_t gnTotal = gLastDisplayTotal;
+    uint32_t docGen = gDocGeneration;
+    BOOL alreadyCalibrated = (gHasAutoOffset &&
+                              gLastCalibratedDocGen == docGen &&
+                              gLastCalibratedGNCur == gnCur &&
+                              gLastCalibratedGNTotal == gnTotal);
+    os_unfair_lock_unlock(&gPRLock);
+
+    if (!hasDoc || (!urlCopy && !provCopy) || !hasGN || gnTotal <= pdfTotal || gnCur < 1 || pdfTotal == 0) {
+        if (provCopy) CGDataProviderRelease(provCopy);
+        return;
+    }
+    if (alreadyCalibrated || atomic_load(&gIsExtracting)) {
+        if (provCopy) CGDataProviderRelease(provCopy);
+        return;
+    }
+    BOOL expected = false;
+    if (!atomic_compare_exchange_strong(&gIsCalibratingOffset, &expected, true)) {
+        if (provCopy) CGDataProviderRelease(provCopy);
+        return;
+    }
+
+    dispatch_async(gExtractQueue, ^{
+        CGImageRef snapImg = NULL;
+        @try {
+            if (atomic_load(&gIsExtracting)) return;
+
+            size_t maxExtra = gnTotal - pdfTotal;
+            size_t maxCheck = MIN(maxExtra, (size_t)25);
+            BOOL foundMatch = NO;
+            size_t bestOffset = 0;
+
+            snapImg = PRSnapshotActiveWindowCenterCGImage();
+            NSString *screenText = snapImg ? PRRecognizeFastTextFromCGImage(snapImg) : @"";
+            NSSet<NSString *> *screenTokens = PRTokenizeWordsForMatching(screenText, 4);
+            NSUInteger minTokenLen = 4;
+            if (screenTokens.count < 5) {
+                screenTokens = PRTokenizeWordsForMatching(screenText, 3);
+                minTokenLen = 3;
+            }
+
+            Class pdfDocCls = NSClassFromString(@"PDFDocument");
+            PDFDocument *pdfDoc = nil;
+            if (pdfDocCls) {
+                BOOL prevOwn = gPRInOwnRender;
+                gPRInOwnRender = YES;
+                @try {
+                    if (urlCopy) {
+                        pdfDoc = [(PDFDocument *)[pdfDocCls alloc] initWithURL:urlCopy];
+                    } else if (provCopy) {
+                        CFDataRef data = CGDataProviderCopyData(provCopy);
+                        if (data) {
+                            pdfDoc = [(PDFDocument *)[pdfDocCls alloc] initWithData:(__bridge NSData *)data];
+                            CFRelease(data);
+                        }
+                    }
+                } @finally {
+                    gPRInOwnRender = prevOwn;
+                }
+            }
+
+            BOOL anyCandidateHasEmbeddedText = NO;
+            if (pdfDoc) {
+                size_t docPages = (size_t)pdfDoc.pageCount;
+                NSUInteger bestScore = 0;
+                NSUInteger secondScore = 0;
+                size_t bestK = 0;
+
+                for (size_t k = 0; k <= maxCheck; k++) {
+                    if (k >= gnCur) break;
+                    size_t pdfPageNum = gnCur - k;
+                    if (pdfPageNum < 1 || pdfPageNum > docPages) continue;
+
+                    NSString *pageStr = nil;
+                    BOOL prevOwn = gPRInOwnRender;
+                    gPRInOwnRender = YES;
+                    @try {
+                        PDFPage *p = [pdfDoc pageAtIndex:(NSUInteger)(pdfPageNum - 1)];
+                        pageStr = p.string;
+                    } @finally {
+                        gPRInOwnRender = prevOwn;
+                    }
+
+                    NSString *trimmed = [pageStr stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                    if (trimmed.length >= 10) {
+                        anyCandidateHasEmbeddedText = YES;
+                    }
+                    if (screenTokens.count == 0 || trimmed.length == 0) continue;
+
+                    NSSet<NSString *> *pageTokens = PRTokenizeWordsForMatching(trimmed, minTokenLen);
+                    NSUInteger score = 0;
+                    for (NSString *tok in screenTokens) {
+                        if ([pageTokens containsObject:tok]) {
+                            score += 1;
+                        }
+                    }
+
+                    if (score > bestScore) {
+                        secondScore = bestScore;
+                        bestScore = score;
+                        bestK = k;
+                    } else if (score > secondScore) {
+                        secondScore = score;
+                    }
+                }
+
+                // Require a clear lead (>= 3 matching tokens, +2 over runner-up, and >= 1.25x runner-up)
+                if (bestScore >= 3 &&
+                    bestScore >= secondScore + 2 &&
+                    (secondScore == 0 || bestScore * 4 >= secondScore * 5)) {
+                    foundMatch = YES;
+                    bestOffset = bestK;
+                }
+            }
+
+            // Fallback for scanned PDFs with no embedded text
+            if (!foundMatch && !anyCandidateHasEmbeddedText && drawCur >= 1 && drawCur <= gnCur) {
+                size_t drawOffset = gnCur - drawCur;
+                if (drawOffset <= maxExtra) {
+                    foundMatch = YES;
+                    bestOffset = drawOffset;
+                }
+            }
+
+            if (foundMatch && bestOffset <= 255) {
+                BOOL shouldPost = NO;
+                size_t curGN = 0;
+                size_t curGNTot = 0;
+                size_t curPDFTot = 0;
+                BOOL curHasGN = NO;
+
+                os_unfair_lock_lock(&gPRLock);
+                if (gDocGeneration == docGen && gHasDisplayIndicator && gLastDisplayTotal > gActiveTotalPages) {
+                    size_t liveMaxExtra = gLastDisplayTotal - gActiveTotalPages;
+                    if (bestOffset <= liveMaxExtra) {
+                        gHasAutoOffset = YES;
+                        gLastAutoOffset = (uint8_t)bestOffset;
+                        gLastCalibratedDocGen = docGen;
+                        gLastCalibratedGNCur = gnCur;
+                        gLastCalibratedGNTotal = gnTotal;
+                        curGN = gLastDisplayCurrent;
+                        curGNTot = gLastDisplayTotal;
+                        curPDFTot = gActiveTotalPages;
+                        curHasGN = gHasDisplayIndicator;
+                        shouldPost = YES;
+                    }
+                }
+                os_unfair_lock_unlock(&gPRLock);
+
+                if (shouldPost) {
+                    PRPostPageInfo(curGN, curGNTot, curPDFTot, curHasGN, (uint8_t)bestOffset, YES);
+                }
+            }
+        } @catch (NSException *ex) {
+            NSLog(@"[PomodoroRing GN5] Auto-offset calibration exception: %@", ex);
+        } @finally {
+            if (snapImg) CGImageRelease(snapImg);
+            if (provCopy) CGDataProviderRelease(provCopy);
+            atomic_store(&gIsCalibratingOffset, false);
+        }
+    });
+}
+
 static void PRPostSnapshotIdleState(BOOL allowFallbackScan) {
     os_unfair_lock_lock(&gPRLock);
     BOOL hasUsable = (gActiveHasDoc && (gActiveURL != nil || gActiveProvider != NULL));
@@ -377,11 +690,15 @@ static void PRPostSnapshotIdleState(BOOL allowFallbackScan) {
     BOOL hasGN = gHasDisplayIndicator;
     size_t gnCur = gLastDisplayCurrent;
     size_t gnTotal = gLastDisplayTotal;
+    BOOL hasAuto = gHasAutoOffset;
+    uint8_t autoOff = gLastAutoOffset;
     os_unfair_lock_unlock(&gPRLock);
 
     if (atomic_load(&gIsExtracting)) {
         return;
     }
+
+    BOOL sendAuto = (hasAuto && hasGN && gnTotal > total && (size_t)autoOff <= (gnTotal - total));
 
     // If GoodNotes's displayed total matches the PDF page count (no added custom pages),
     // trust its exact "X of Y" indicator as the current viewing page!
@@ -393,7 +710,7 @@ static void PRPostSnapshotIdleState(BOOL allowFallbackScan) {
     }
 
     PRPostDiag();
-    PRPostPageInfo(gnCur, gnTotal, total, hasGN);
+    PRPostPageInfo(gnCur, gnTotal, total, hasGN, sendAuto ? autoOff : 0, sendAuto);
     PRGN5Status status = hasDoc ? PRGN5StatusReady : PRGN5StatusNoPDF;
     PRPostState(status, PRGN5ErrorNone, total, reportedCurrent, 0, hasURL, hasProv);
 }
@@ -510,6 +827,12 @@ static void PRConsiderDocument(CGPDFDocumentRef doc,
             gHasDisplayIndicator = NO;
             gLastDisplayCurrent = 0;
             gLastDisplayTotal = 0;
+            gDocGeneration += 1;
+            gHasAutoOffset = NO;
+            gLastAutoOffset = 0;
+            gLastCalibratedGNCur = 0;
+            gLastCalibratedGNTotal = 0;
+            gLastCalibratedDocGen = 0;
         } else {
             if (!gActiveURL && mappedURL) gActiveURL = mappedURL;
             if (!gActiveProvider && mappedProv) {
@@ -902,6 +1225,7 @@ static void PRGN5StartBridge(void) {
         switch (cmd.action) {
             case PRGN5ActionPing:
                 PRPostSnapshotIdleState(YES);
+                PRScheduleAutoOffsetCalibration();
                 break;
             case PRGN5ActionExtract:
                 PRRunExtractionCommand(cmd);

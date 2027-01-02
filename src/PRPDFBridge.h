@@ -78,6 +78,8 @@ typedef struct {
     uint16_t gnTotalPages;
     uint16_t pdfTotalPages;
     BOOL hasGNIndicator;
+    uint8_t autoOffset;
+    BOOL hasAutoOffset;
 } PRGN5PageInfo;
 
 #ifdef __cplusplus

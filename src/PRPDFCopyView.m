@@ -33,6 +33,8 @@
 @property (nonatomic, assign) BOOL hasPageInfo;
 @property (nonatomic, assign) PRGN5PageInfo lastPageInfo;
 @property (nonatomic, assign) NSInteger addedPagesBefore;
+@property (nonatomic, assign) BOOL userOverrodeOffset;
+@property (nonatomic, assign) BOOL offsetIsAutoDetected;
 @end
 
 @implementation PRPDFCopyView
@@ -422,11 +424,15 @@
 }
 
 - (NSInteger)maxExtraGoodNotesPages {
-    if (!self.hasPageInfo || !self.lastPageInfo.hasGNIndicator || self.knownTotalPages == 0) {
+    if (!self.hasPageInfo || !self.lastPageInfo.hasGNIndicator) {
         return 0;
     }
-    if (self.lastPageInfo.gnTotalPages > self.knownTotalPages) {
-        return (NSInteger)(self.lastPageInfo.gnTotalPages - self.knownTotalPages);
+    uint16_t pdfTotal = (self.knownTotalPages > 0) ? self.knownTotalPages : self.lastPageInfo.pdfTotalPages;
+    if (pdfTotal == 0) {
+        return 0;
+    }
+    if (self.lastPageInfo.gnTotalPages > pdfTotal) {
+        return (NSInteger)(self.lastPageInfo.gnTotalPages - pdfTotal);
     }
     return 0;
 }
@@ -448,6 +454,7 @@
     self.offsetPlusButton.alpha = self.offsetPlusButton.enabled ? 1.0 : 0.4;
 
     if (shouldShowOffset) {
+        NSString *autoSuffix = self.offsetIsAutoDetected ? @" (auto)" : @"";
         NSInteger s = [self.fromField.text integerValue];
         NSInteger e = [self.toField.text integerValue];
         if (s >= 1 && e >= s) {
@@ -464,13 +471,14 @@
                     self.offsetPreviewLabel.textColor = [UIColor systemOrangeColor];
                 } else {
                     self.offsetPreviewLabel.text = (pdfS == pdfE)
-                        ? [NSString stringWithFormat:@"→ PDF p.%ld", (long)pdfS]
-                        : [NSString stringWithFormat:@"→ PDF %ld–%ld", (long)pdfS, (long)pdfE];
+                        ? [NSString stringWithFormat:@"→ PDF p.%ld%@", (long)pdfS, autoSuffix]
+                        : [NSString stringWithFormat:@"→ PDF %ld–%ld%@", (long)pdfS, (long)pdfE, autoSuffix];
                     self.offsetPreviewLabel.textColor = [UIColor systemTealColor];
                 }
             }
         } else {
-            self.offsetPreviewLabel.text = @"";
+            self.offsetPreviewLabel.text = self.offsetIsAutoDetected ? @"auto-detected" : @"";
+            self.offsetPreviewLabel.textColor = [UIColor systemTealColor];
         }
     }
 
@@ -489,6 +497,8 @@
 - (void)prepareForPresentation {
     self.ocrSwitch.on = [[NSUserDefaults standardUserDefaults] boolForKey:kPRPDFUseOCRDefaultsKey];
     self.hasUserEditedRange = NO;
+    self.userOverrodeOffset = NO;
+    self.offsetIsAutoDetected = NO;
     self.feedbackLabel.text = @"";
     self.feedbackLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.78];
     self.progressView.hidden = YES;
@@ -561,8 +571,25 @@
 }
 
 - (void)updateWithPageInfo:(PRGN5PageInfo)info {
+    uint16_t prevGNTot = self.hasPageInfo ? self.lastPageInfo.gnTotalPages : 0;
+    uint16_t prevPDFTot = self.hasPageInfo ? self.lastPageInfo.pdfTotalPages : 0;
+    BOOL docChanged = self.hasPageInfo &&
+                      ((info.gnTotalPages != 0 && info.gnTotalPages != prevGNTot) ||
+                       (info.pdfTotalPages != 0 && info.pdfTotalPages != prevPDFTot));
     self.hasPageInfo = YES;
     self.lastPageInfo = info;
+
+    if (docChanged) {
+        self.userOverrodeOffset = NO;
+        self.offsetIsAutoDetected = NO;
+        self.addedPagesBefore = 0;
+    }
+
+    if (info.hasAutoOffset && !self.userOverrodeOffset) {
+        self.addedPagesBefore = (NSInteger)info.autoOffset;
+        self.offsetIsAutoDetected = YES;
+    }
+
     if (self.pdfReachable && self.pdfReady && !self.isWorking && self.knownTotalPages > 0) {
         self.statusLabel.text = [self readyStatusTextForTotal:self.knownTotalPages current:self.knownCurrentPage];
     }
@@ -776,6 +803,8 @@
 
 - (void)handleRefresh {
     [self endEditing:YES];
+    self.userOverrodeOffset = NO;
+    self.offsetIsAutoDetected = NO;
     [self showPingInProgress];
     if ([self.delegate respondsToSelector:@selector(pdfCopyViewDidRequestRefresh)]) {
         [self.delegate pdfCopyViewDidRequestRefresh];
@@ -803,6 +832,8 @@
 - (void)handleOffsetMinus {
     if (self.addedPagesBefore > 0) {
         self.addedPagesBefore -= 1;
+        self.userOverrodeOffset = YES;
+        self.offsetIsAutoDetected = NO;
         [self syncOffsetRowAndNotifyHeightIfNeeded];
     }
 }
@@ -811,6 +842,8 @@
     NSInteger maxExtra = [self maxExtraGoodNotesPages];
     if (self.addedPagesBefore < maxExtra) {
         self.addedPagesBefore += 1;
+        self.userOverrodeOffset = YES;
+        self.offsetIsAutoDetected = NO;
         [self syncOffsetRowAndNotifyHeightIfNeeded];
     }
 }
