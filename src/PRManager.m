@@ -2,6 +2,8 @@
 #import "PRModels.h"
 #import "PRRingView.h"
 #import "PRSettingsView.h"
+#import "PRPDFBridge.h"
+#import "PRPDFCopyView.h"
 #import <AudioToolbox/AudioToolbox.h>
 #import <notify.h>
 
@@ -9,6 +11,7 @@
 @property (nonatomic, weak, nullable) UIView *ringView;
 @property (nonatomic, weak, nullable) UIView *badgeView;
 @property (nonatomic, weak, nullable) UIView *settingsView;
+@property (nonatomic, weak, nullable) UIView *pdfToolView;
 @property (nonatomic, assign) BOOL ringTouchThrough;
 @end
 
@@ -16,6 +19,14 @@
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (self.hidden || self.alpha <= 0.01) return nil;
+
+    if (self.pdfToolView && !self.pdfToolView.hidden) {
+        CGPoint inPDF = [self.pdfToolView convertPoint:point fromView:self];
+        if ([self.pdfToolView pointInside:inPDF withEvent:event]) {
+            return [super hitTest:point withEvent:event];
+        }
+        return nil;
+    }
 
     if (self.settingsView && !self.settingsView.hidden) {
         CGPoint inSettings = [self.settingsView convertPoint:point fromView:self];
@@ -66,11 +77,54 @@
 
 @end
 
-@interface PRManager () <PRSettingsViewDelegate>
+static NSString * const kPRTimerStatePath = @"/var/mobile/Library/Preferences/com.codmd.pomodororing.timerstate.json";
+
+@interface PRTimerSnapshot : NSObject
+@property (nonatomic, assign) NSInteger activeSegmentIndex;
+@property (nonatomic, assign) PRPhase activePhase;
+@property (nonatomic, assign) NSTimeInterval remainingSeconds;
+@property (nonatomic, assign) NSTimeInterval phaseTotalSeconds;
+- (NSDictionary *)toDictionary;
++ (nullable instancetype)fromDictionary:(NSDictionary *)dict;
+@end
+
+@implementation PRTimerSnapshot
+
+- (NSDictionary *)toDictionary {
+    return @{
+        @"activeSegmentIndex": @(MAX(0, self.activeSegmentIndex)),
+        @"activePhase": @(self.activePhase == PRPhaseBreak ? PRPhaseBreak : PRPhaseStudy),
+        @"remainingSeconds": @(isfinite(self.remainingSeconds) ? MAX(0.0, self.remainingSeconds) : 0.0),
+        @"phaseTotalSeconds": @(isfinite(self.phaseTotalSeconds) ? MAX(0.0, self.phaseTotalSeconds) : 0.0),
+    };
+}
+
++ (nullable instancetype)fromDictionary:(NSDictionary *)dict {
+    if (![dict isKindOfClass:[NSDictionary class]]) return nil;
+    PRTimerSnapshot *snap = [[PRTimerSnapshot alloc] init];
+    snap.activeSegmentIndex = [dict[@"activeSegmentIndex"] respondsToSelector:@selector(integerValue)]
+        ? MAX(0, [dict[@"activeSegmentIndex"] integerValue]) : 0;
+    NSInteger phaseVal = [dict[@"activePhase"] respondsToSelector:@selector(integerValue)]
+        ? [dict[@"activePhase"] integerValue] : PRPhaseStudy;
+    snap.activePhase = (phaseVal == PRPhaseBreak) ? PRPhaseBreak : PRPhaseStudy;
+    double rem = [dict[@"remainingSeconds"] respondsToSelector:@selector(doubleValue)]
+        ? [dict[@"remainingSeconds"] doubleValue] : 0.0;
+    double total = [dict[@"phaseTotalSeconds"] respondsToSelector:@selector(doubleValue)]
+        ? [dict[@"phaseTotalSeconds"] doubleValue] : 0.0;
+    snap.remainingSeconds = isfinite(rem) ? MAX(0.0, rem) : 0.0;
+    snap.phaseTotalSeconds = isfinite(total) ? MAX(0.0, total) : 0.0;
+    if (snap.phaseTotalSeconds <= 0.0) return nil;
+    return snap;
+}
+
+@end
+
+@interface PRManager () <PRSettingsViewDelegate, PRPDFCopyViewDelegate>
 @property (nonatomic, strong) PRConfig *config;
 @property (nonatomic, strong, nullable) PRPassThroughWindow *window;
 @property (nonatomic, strong, nullable) PRRingView *ringView;
 @property (nonatomic, strong, nullable) PRSettingsView *settingsView;
+@property (nonatomic, strong, nullable) PRPDFCopyView *pdfCopyView;
 
 @property (nonatomic, assign) NSInteger activeSegmentIndex;
 @property (nonatomic, assign) PRPhase activePhase;
@@ -78,17 +132,26 @@
 @property (nonatomic, assign) NSTimeInterval phaseTotalSeconds;
 @property (nonatomic, assign) CFAbsoluteTime phaseEndTimestamp;
 @property (nonatomic, assign) BOOL isRunning;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, PRTimerSnapshot *> *presetTimerSnapshots;
 
 @property (nonatomic, strong, nullable) NSTimer *tickTimer;
 @property (nonatomic, assign) int reloadNotifyToken;
 @property (nonatomic, assign) int openNotifyToken;
 @property (nonatomic, assign) int resetPosNotifyToken;
+@property (nonatomic, assign) int gn5CmdNotifyToken;
+@property (nonatomic, assign) int gn5StateNotifyToken;
+@property (nonatomic, assign) int gn5ResultNotifyToken;
+@property (nonatomic, assign) uint32_t gn5RequestCounter;
+@property (nonatomic, assign) NSUInteger gn5PingToken;
+@property (nonatomic, assign) BOOL gn5GotReply;
+@property (nonatomic, assign) PRGN5State gn5LastState;
 @property (nonatomic, assign) BOOL started;
 @property (nonatomic, assign) BOOL isAnimatingVisibility;
 @property (nonatomic, assign) NSUInteger visibilityAnimToken;
 @property (nonatomic, strong) PRSessionStats *sessionStats;
 @property (nonatomic, strong, nullable) UIVisualEffectView *sessionsBadgeView;
 @property (nonatomic, strong, nullable) UILabel *sessionsBadgeLabel;
+@property (nonatomic, strong, nullable) UIButton *pdfToolButton;
 @property (nonatomic, strong, nullable) UIButton *historyToggleButton;
 @property (nonatomic, strong, nullable) UIView *historyDividerView;
 @property (nonatomic, strong, nullable) UIScrollView *historyScrollView;
@@ -122,10 +185,12 @@
         } @catch (NSException *ex) {
             _sessionStats = [[PRSessionStats alloc] init];
         }
+        _presetTimerSnapshots = [NSMutableDictionary dictionary];
+        [self loadTimerSnapshotsFromDisk];
         _activeSegmentIndex = 0;
         _activePhase = PRPhaseStudy;
         _isRunning = NO;
-        [self loadPhaseDurationForCurrentState];
+        [self restoreTimerStateForPresetIndex:_config.activePresetIndex];
     }
     return self;
 }
@@ -156,6 +221,19 @@
     });
     notify_register_dispatch(kPRResetPositionNotification.UTF8String, &_resetPosNotifyToken, dispatch_get_main_queue(), ^(int token) {
         [weakSelf resetCirclePosition];
+    });
+    notify_register_check(kPRGN5CommandNotification.UTF8String, &_gn5CmdNotifyToken);
+    notify_register_dispatch(kPRGN5StateNotification.UTF8String, &_gn5StateNotifyToken, dispatch_get_main_queue(), ^(int token) {
+        uint64_t raw = 0;
+        if (notify_get_state(token, &raw) == NOTIFY_STATUS_OK) {
+            [weakSelf handleGN5StateUpdate:PRGN5UnpackState(raw)];
+        }
+    });
+    notify_register_dispatch(kPRGN5ResultNotification.UTF8String, &_gn5ResultNotifyToken, dispatch_get_main_queue(), ^(int token) {
+        uint64_t raw = 0;
+        if (notify_get_state(token, &raw) == NOTIFY_STATUS_OK) {
+            [weakSelf handleGN5ResultUpdate:PRGN5UnpackResult(raw)];
+        }
     });
 }
 
@@ -191,13 +269,16 @@
         }
 
         BOOL wasSettingsOpen = (self.settingsView && !self.settingsView.hidden);
+        BOOL wasPDFToolOpen = (self.pdfCopyView && !self.pdfCopyView.hidden);
         if (self.window) {
             self.window.hidden = YES;
             self.window = nil;
             self.ringView = nil;
             self.settingsView = nil;
+            self.pdfCopyView = nil;
             self.sessionsBadgeView = nil;
             self.sessionsBadgeLabel = nil;
+            self.pdfToolButton = nil;
             self.historyToggleButton = nil;
             self.historyDividerView = nil;
             self.historyScrollView = nil;
@@ -237,6 +318,22 @@
         badgeLabel.font = [UIFont monospacedDigitSystemFontOfSize:13.0 weight:UIFontWeightSemibold];
         badgeLabel.numberOfLines = 1;
         [badgeView.contentView addSubview:badgeLabel];
+
+        UIButton *pdfBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        pdfBtn.backgroundColor = [UIColor colorWithRed:0.10 green:0.56 blue:0.62 alpha:0.75];
+        pdfBtn.layer.cornerRadius = 11.0;
+        pdfBtn.tintColor = [UIColor whiteColor];
+        pdfBtn.accessibilityLabel = @"PDF Text Copy";
+        UIImage *pdfIcon = [UIImage systemImageNamed:@"doc.text.viewfinder"
+                                   withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11.0 weight:UIImageSymbolWeightSemibold]];
+        if (pdfIcon) {
+            [pdfBtn setImage:pdfIcon forState:UIControlStateNormal];
+        } else {
+            [pdfBtn setTitle:@"PDF" forState:UIControlStateNormal];
+            pdfBtn.titleLabel.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightBold];
+        }
+        [pdfBtn addTarget:self action:@selector(handlePDFToolButtonTap) forControlEvents:UIControlEventTouchUpInside];
+        [badgeView.contentView addSubview:pdfBtn];
 
         UIButton *expandBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         expandBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
@@ -289,8 +386,10 @@
         self.window = win;
         self.ringView = ring;
         self.settingsView = nil;
+        self.pdfCopyView = nil;
         self.sessionsBadgeView = badgeView;
         self.sessionsBadgeLabel = badgeLabel;
+        self.pdfToolButton = pdfBtn;
         self.historyToggleButton = expandBtn;
         self.historyDividerView = divider;
         self.historyScrollView = historyScroll;
@@ -301,6 +400,8 @@
 
         if (wasSettingsOpen) {
             [self openSettingsPanel];
+        } else if (wasPDFToolOpen) {
+            [self openPDFCopyPanel];
         }
     } @catch (NSException *ex) {
         NSLog(@"[PomodoroRing] attachToActiveScene exception: %@", ex);
@@ -330,6 +431,16 @@
         CGPoint c = self.settingsView.center;
         if (CGPointEqualToPoint(c, CGPointZero) || c.x < 40 || c.y < 60 || c.x > size.width || c.y > size.height) {
             self.settingsView.center = CGPointMake(size.width * 0.5, size.height * 0.5);
+        }
+    }
+
+    if (self.pdfCopyView && !self.pdfCopyView.hidden) {
+        CGFloat pw = MIN(372.0, size.width - 28.0);
+        CGFloat ph = MIN([self.pdfCopyView preferredHeight], size.height - 80.0);
+        self.pdfCopyView.bounds = CGRectMake(0, 0, pw, ph);
+        CGPoint c = self.pdfCopyView.center;
+        if (CGPointEqualToPoint(c, CGPointZero) || c.x < 40 || c.y < 60 || c.x > size.width || c.y > size.height) {
+            self.pdfCopyView.center = CGPointMake(size.width * 0.5, MIN(size.height * 0.42, size.height - ph * 0.5 - 24.0));
         }
     }
 }
@@ -387,8 +498,14 @@
     CGFloat padTop = 7.0;
     CGFloat btnSize = 22.0;
     CGFloat gapToBtn = 8.0;
-    CGFloat maxBadgeW = MIN(290.0, size.width - 16.0);
-    CGFloat headerW = ceil(labelSize.width) + padX * 2.0 + (self.historyToggleButton ? (gapToBtn + btnSize) : 0.0);
+    CGFloat btnGap = 6.0;
+    CGFloat buttonsTotalW = 0.0;
+    if (self.pdfToolButton) buttonsTotalW += btnSize;
+    if (self.historyToggleButton) buttonsTotalW += (buttonsTotalW > 0.0 ? btnGap : 0.0) + btnSize;
+    if (buttonsTotalW > 0.0) buttonsTotalW += gapToBtn;
+
+    CGFloat maxBadgeW = MIN(332.0, size.width - 16.0);
+    CGFloat headerW = ceil(labelSize.width) + padX * 2.0 + buttonsTotalW;
     CGFloat headerH = MAX(34.0, ceil(MAX(labelSize.height, btnSize)) + padTop * 2.0 - 2.0);
 
     CGFloat bw = headerW;
@@ -398,7 +515,7 @@
 
     if (self.historyExpanded && self.historyScrollView) {
         NSArray<PRDayStats *> *items = self.sessionStats.history ?: @[];
-        bw = MAX(headerW, 240.0);
+        bw = MAX(headerW, 250.0);
         bw = MIN(bw, maxBadgeW);
         CGFloat rowH = 26.0;
         if (items.count == 0) {
@@ -415,19 +532,29 @@
     self.sessionsBadgeView.bounds = CGRectMake(0, 0, bw, bh);
     self.sessionsBadgeView.layer.cornerRadius = self.historyExpanded ? 16.0 : (bh * 0.5);
 
-    CGFloat availLabelW = bw - padX * 2.0 - (self.historyToggleButton ? (gapToBtn + btnSize) : 0.0);
+    CGFloat availLabelW = bw - padX * 2.0 - buttonsTotalW;
     self.sessionsBadgeLabel.frame = CGRectMake(padX,
                                                (headerH - labelSize.height) * 0.5,
                                                MAX(40.0, availLabelW),
                                                labelSize.height);
+    CGFloat rightEdge = bw - padX;
     if (self.historyToggleButton) {
-        self.historyToggleButton.frame = CGRectMake(bw - padX - btnSize,
+        rightEdge -= btnSize;
+        self.historyToggleButton.frame = CGRectMake(rightEdge,
                                                     (headerH - btnSize) * 0.5,
                                                     btnSize,
                                                     btnSize);
         self.historyToggleButton.transform = self.historyExpanded
             ? CGAffineTransformMakeRotation((CGFloat)M_PI)
             : CGAffineTransformIdentity;
+        rightEdge -= btnGap;
+    }
+    if (self.pdfToolButton) {
+        rightEdge -= btnSize;
+        self.pdfToolButton.frame = CGRectMake(rightEdge,
+                                              (headerH - btnSize) * 0.5,
+                                              btnSize,
+                                              btnSize);
     }
 
     if (self.historyDividerView) {
@@ -644,6 +771,144 @@
 
 #pragma mark - Timer Engine
 
+- (void)loadTimerSnapshotsFromDisk {
+    NSData *data = [NSData dataWithContentsOfFile:kPRTimerStatePath];
+    if (!data) return;
+    NSError *err = nil;
+    id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:&err];
+    if (err || ![json isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary *dict = (NSDictionary *)json;
+    for (NSString *key in dict) {
+        NSInteger idx = [key integerValue];
+        if (idx != 0 && idx != 1) continue;
+        PRTimerSnapshot *snap = [PRTimerSnapshot fromDictionary:dict[key]];
+        if (snap) {
+            self.presetTimerSnapshots[@(idx)] = snap;
+        }
+    }
+}
+
+- (void)saveTimerSnapshotsToDisk {
+    if (!self.presetTimerSnapshots) return;
+    NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+    for (NSNumber *key in self.presetTimerSnapshots) {
+        PRTimerSnapshot *snap = self.presetTimerSnapshots[key];
+        if (snap) {
+            dict[key.stringValue] = [snap toDictionary];
+        }
+    }
+    NSString *dir = [kPRTimerStatePath stringByDeletingLastPathComponent];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:dir]) {
+        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    }
+    NSError *err = nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:NSJSONWritingPrettyPrinted error:&err];
+    if (!err && data) {
+        [data writeToFile:kPRTimerStatePath atomically:YES];
+    }
+}
+
+- (void)saveCurrentTimerSnapshotForPresetIndex:(NSInteger)presetIndex {
+    NSInteger keyIdx = (presetIndex == 1) ? 1 : 0;
+    if (self.isRunning) {
+        self.remainingSeconds = MAX(0.0, self.phaseEndTimestamp - CFAbsoluteTimeGetCurrent());
+    }
+    PRTimerSnapshot *snap = [[PRTimerSnapshot alloc] init];
+    snap.activeSegmentIndex = self.activeSegmentIndex;
+    snap.activePhase = self.activePhase;
+    snap.remainingSeconds = self.remainingSeconds;
+    snap.phaseTotalSeconds = self.phaseTotalSeconds;
+    if (!self.presetTimerSnapshots) {
+        self.presetTimerSnapshots = [NSMutableDictionary dictionary];
+    }
+    self.presetTimerSnapshots[@(keyIdx)] = snap;
+    [self saveTimerSnapshotsToDisk];
+}
+
+- (void)restoreTimerStateForPresetIndex:(NSInteger)presetIndex {
+    NSInteger keyIdx = (presetIndex == 1) ? 1 : 0;
+    PRTimerSnapshot *snap = self.presetTimerSnapshots[@(keyIdx)];
+    if (!snap || self.config.segments.count == 0) {
+        self.activeSegmentIndex = 0;
+        self.activePhase = PRPhaseStudy;
+        [self loadPhaseDurationForCurrentState];
+        return;
+    }
+
+    if (snap.activeSegmentIndex < 0 || snap.activeSegmentIndex >= (NSInteger)self.config.segments.count) {
+        self.activeSegmentIndex = 0;
+        self.activePhase = PRPhaseStudy;
+        [self loadPhaseDurationForCurrentState];
+        return;
+    }
+
+    self.activeSegmentIndex = snap.activeSegmentIndex;
+    self.activePhase = (snap.activePhase == PRPhaseBreak) ? PRPhaseBreak : PRPhaseStudy;
+
+    PRSegment *seg = self.config.segments[self.activeSegmentIndex];
+    double mins = (self.activePhase == PRPhaseStudy) ? seg.studyMinutes : seg.breakMinutes;
+    if (mins <= 0.0) {
+        self.activePhase = PRPhaseStudy;
+        mins = MAX(0.5, seg.studyMinutes);
+    }
+    NSTimeInterval expectedTotal = mins * 60.0;
+    self.phaseTotalSeconds = expectedTotal;
+
+    if (snap.remainingSeconds <= 0.1) {
+        self.remainingSeconds = expectedTotal;
+    } else if (fabs(snap.phaseTotalSeconds - expectedTotal) > 0.01 &&
+               snap.remainingSeconds >= snap.phaseTotalSeconds - 0.1) {
+        self.remainingSeconds = expectedTotal;
+    } else {
+        self.remainingSeconds = fmin(expectedTotal, fmax(0.5, snap.remainingSeconds));
+    }
+    self.phaseEndTimestamp = CFAbsoluteTimeGetCurrent() + self.remainingSeconds;
+}
+
+- (void)switchTimerFromPresetIndex:(NSInteger)fromIndex toPresetIndex:(NSInteger)toIndex {
+    if (self.isRunning) {
+        self.remainingSeconds = MAX(0.0, self.phaseEndTimestamp - CFAbsoluteTimeGetCurrent());
+        self.isRunning = NO;
+        [self.tickTimer invalidate];
+        self.tickTimer = nil;
+    }
+    [self saveCurrentTimerSnapshotForPresetIndex:fromIndex];
+    [self restoreTimerStateForPresetIndex:toIndex];
+    [self applyConfigToViews];
+}
+
+- (void)syncPhaseDurationPreservingProgress {
+    if (self.config.segments.count == 0) return;
+    if (self.activeSegmentIndex < 0 || self.activeSegmentIndex >= (NSInteger)self.config.segments.count) {
+        self.activeSegmentIndex = 0;
+        self.activePhase = PRPhaseStudy;
+        [self loadPhaseDurationForCurrentState];
+        return;
+    }
+    PRSegment *seg = self.config.segments[self.activeSegmentIndex];
+    double mins = (self.activePhase == PRPhaseStudy) ? seg.studyMinutes : seg.breakMinutes;
+    if (mins <= 0.0) {
+        self.activePhase = PRPhaseStudy;
+        mins = MAX(0.5, seg.studyMinutes);
+        self.phaseTotalSeconds = mins * 60.0;
+        self.remainingSeconds = self.phaseTotalSeconds;
+        self.phaseEndTimestamp = CFAbsoluteTimeGetCurrent() + self.remainingSeconds;
+        return;
+    }
+    NSTimeInterval newTotal = mins * 60.0;
+    if (fabs(newTotal - self.phaseTotalSeconds) > 0.01) {
+        BOOL wasFresh = (self.phaseTotalSeconds <= 0.0 || self.remainingSeconds >= self.phaseTotalSeconds - 0.1);
+        self.phaseTotalSeconds = newTotal;
+        if (wasFresh) {
+            self.remainingSeconds = newTotal;
+        } else {
+            self.remainingSeconds = fmin(newTotal, fmax(0.5, self.remainingSeconds));
+        }
+        self.phaseEndTimestamp = CFAbsoluteTimeGetCurrent() + self.remainingSeconds;
+    }
+}
+
 - (void)loadPhaseDurationForCurrentState {
     if (self.config.segments.count == 0) return;
     if (self.activeSegmentIndex < 0 || self.activeSegmentIndex >= (NSInteger)self.config.segments.count) {
@@ -666,6 +931,7 @@
         self.isRunning = NO;
         [self.tickTimer invalidate];
         self.tickTimer = nil;
+        [self saveCurrentTimerSnapshotForPresetIndex:self.config.activePresetIndex];
     } else {
         if (self.remainingSeconds <= 0.1) {
             [self loadPhaseDurationForCurrentState];
@@ -725,6 +991,7 @@
             [self.tickTimer invalidate];
             self.tickTimer = nil;
             [self loadPhaseDurationForCurrentState];
+            [self saveCurrentTimerSnapshotForPresetIndex:self.config.activePresetIndex];
             return;
         }
         nextIdx = 0;
@@ -741,6 +1008,7 @@
     self.activeSegmentIndex = 0;
     self.activePhase = PRPhaseStudy;
     [self loadPhaseDurationForCurrentState];
+    [self saveCurrentTimerSnapshotForPresetIndex:self.config.activePresetIndex];
     [self applyConfigToViews];
 }
 
@@ -769,11 +1037,11 @@
         [fresh applyPresetAtIndex:fresh.activePresetIndex];
         [fresh saveToDisk];
         self.config = fresh;
-        [self resetTimer];
+        [self switchTimerFromPresetIndex:prevPresetIdx toPresetIndex:fresh.activePresetIndex];
     } else {
         self.config = fresh;
         if (!self.isRunning) {
-            [self loadPhaseDurationForCurrentState];
+            [self syncPhaseDurationPreservingProgress];
         }
         [self applyConfigToViews];
     }
@@ -813,6 +1081,115 @@
     [self.config saveToDisk];
 }
 
+- (void)handlePDFToolButtonTap {
+    [self playHapticLight];
+    [self openPDFCopyPanel];
+}
+
+- (void)openPDFCopyPanel {
+    [self attachToActiveSceneIfNeeded];
+    if (!self.window || !self.window.rootViewController) return;
+    if (self.settingsView && !self.settingsView.hidden) {
+        [self closeSettingsPanel];
+    }
+    if (!self.pdfCopyView) {
+        PRPDFCopyView *panel = [[PRPDFCopyView alloc] initWithFrame:CGRectMake(0, 0, 360, 396)];
+        panel.delegate = self;
+        panel.hidden = YES;
+        __weak typeof(self) weakSelf = self;
+        panel.onPreferredHeightChanged = ^(CGFloat newHeight) {
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf || !strongSelf.pdfCopyView || !strongSelf.pdfCopyView.superview) return;
+            CGSize s = strongSelf.pdfCopyView.superview.bounds.size;
+            CGFloat pw = MIN(372.0, s.width - 28.0);
+            CGFloat ph = MIN(newHeight, s.height - 80.0);
+            CGPoint c = strongSelf.pdfCopyView.center;
+            [UIView animateWithDuration:0.22
+                                  delay:0.0
+                 usingSpringWithDamping:0.86
+                  initialSpringVelocity:0.3
+                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                             animations:^{
+                strongSelf.pdfCopyView.bounds = CGRectMake(0, 0, pw, ph);
+                strongSelf.pdfCopyView.center = CGPointMake(c.x, MIN(c.y, s.height - ph * 0.5 - 20.0));
+                [strongSelf.pdfCopyView layoutIfNeeded];
+            } completion:nil];
+        };
+        [self.window.rootViewController.view addSubview:panel];
+        self.window.pdfToolView = panel;
+        self.pdfCopyView = panel;
+    }
+
+    [self.pdfCopyView prepareForPresentation];
+    [self.pdfCopyView showPingInProgress];
+    self.pdfCopyView.hidden = NO;
+    if (self.pdfCopyView.superview) {
+        CGSize s = self.pdfCopyView.superview.bounds.size;
+        CGFloat pw = MIN(372.0, s.width - 28.0);
+        CGFloat ph = MIN([self.pdfCopyView preferredHeight], s.height - 80.0);
+        self.pdfCopyView.bounds = CGRectMake(0, 0, pw, ph);
+        self.pdfCopyView.center = CGPointMake(s.width * 0.5, MIN(s.height * 0.42, s.height - ph * 0.5 - 24.0));
+        [self.pdfCopyView.superview bringSubviewToFront:self.pdfCopyView];
+    }
+    [self pingGoodNotes5];
+}
+
+- (void)closePDFCopyPanel {
+    if (!self.pdfCopyView) return;
+    [self.pdfCopyView endEditing:YES];
+    self.pdfCopyView.hidden = YES;
+}
+
+- (void)sendGN5Command:(PRGN5Command)cmd {
+    if (self.gn5CmdNotifyToken == 0) {
+        notify_register_check(kPRGN5CommandNotification.UTF8String, &_gn5CmdNotifyToken);
+    }
+    self.gn5RequestCounter = (self.gn5RequestCounter + 1) & 0xFFFFFFU;
+    cmd.requestId = self.gn5RequestCounter;
+    uint64_t packed = PRGN5PackCommand(cmd);
+    notify_set_state(self.gn5CmdNotifyToken, packed);
+    notify_post(kPRGN5CommandNotification.UTF8String);
+}
+
+- (void)pingGoodNotes5 {
+    self.gn5PingToken += 1;
+    NSUInteger token = self.gn5PingToken;
+    self.gn5GotReply = NO;
+
+    PRGN5Command cmd = {0};
+    cmd.action = PRGN5ActionPing;
+    [self sendGN5Command:cmd];
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf.gn5PingToken != token || strongSelf.gn5GotReply) return;
+        if (strongSelf.pdfCopyView && !strongSelf.pdfCopyView.hidden) {
+            PRGN5State empty = {0};
+            [strongSelf.pdfCopyView updateWithGoodNotesState:empty reachable:NO];
+        }
+    });
+}
+
+- (void)handleGN5StateUpdate:(PRGN5State)state {
+    self.gn5GotReply = YES;
+    self.gn5LastState = state;
+    if (self.pdfCopyView && !self.pdfCopyView.hidden) {
+        [self.pdfCopyView updateWithGoodNotesState:state reachable:YES];
+    }
+}
+
+- (void)handleGN5ResultUpdate:(PRGN5Result)result {
+    self.gn5GotReply = YES;
+    if (self.pdfCopyView && !self.pdfCopyView.hidden) {
+        [self.pdfCopyView updateWithResult:result state:self.gn5LastState];
+    }
+    if (self.config.hapticEnabled) {
+        UINotificationFeedbackGenerator *gen = [[UINotificationFeedbackGenerator alloc] init];
+        [gen notificationOccurred:UINotificationFeedbackTypeSuccess];
+    }
+}
+
 - (void)resetCirclePosition {
     self.config.centerXRatio = 0.86;
     self.config.centerYRatio = 0.24;
@@ -838,6 +1215,9 @@
         [self hideSessionsBadgeImmediately];
         if (self.settingsView && !self.settingsView.hidden) {
             [self closeSettingsPanel];
+        }
+        if (self.pdfCopyView && !self.pdfCopyView.hidden) {
+            [self closePDFCopyPanel];
         }
     }
 
@@ -897,7 +1277,7 @@
     self.config = config;
     [self.config saveToDisk];
     if (!self.isRunning) {
-        [self loadPhaseDurationForCurrentState];
+        [self syncPhaseDurationPreservingProgress];
     }
     [self applyConfigToViews];
 }
@@ -930,6 +1310,9 @@
         }
     }
     [self advancePhase];
+    if (!self.isRunning) {
+        [self saveCurrentTimerSnapshotForPresetIndex:self.config.activePresetIndex];
+    }
     [self applyConfigToViews];
 }
 
@@ -951,6 +1334,7 @@
 - (void)settingsDidRequestResetDefaults {
     self.config = [PRConfig defaultConfig];
     [self.config saveToDisk];
+    [self.presetTimerSnapshots removeAllObjects];
     [self resetTimer];
     if (self.settingsView) {
         self.settingsView.config = self.config;
@@ -959,10 +1343,13 @@
 }
 
 - (void)settingsDidSelectPresetAtIndex:(NSInteger)index {
-    [self.config switchToPresetIndex:index];
+    NSInteger prevIdx = self.config.activePresetIndex;
+    NSInteger targetIdx = (index == 1) ? 1 : 0;
+    if (targetIdx == prevIdx) return;
+    [self.config switchToPresetIndex:targetIdx];
     [self.config saveToDisk];
     [self playHapticLight];
-    [self resetTimer];
+    [self switchTimerFromPresetIndex:prevIdx toPresetIndex:targetIdx];
     if (self.settingsView) {
         self.settingsView.config = self.config;
         [self.settingsView reloadUI];
@@ -977,6 +1364,47 @@
 
 - (BOOL)settingsIsTimerRunning {
     return self.isRunning;
+}
+
+#pragma mark - PRPDFCopyViewDelegate
+
+- (void)pdfCopyViewDidRequestClose {
+    [self closePDFCopyPanel];
+}
+
+- (void)pdfCopyViewDidRequestRefresh {
+    [self pingGoodNotes5];
+}
+
+- (void)pdfCopyViewDidRequestExtractAllPages:(BOOL)allPages
+                                   startPage:(NSInteger)startPage
+                                     endPage:(NSInteger)endPage
+                                      useOCR:(BOOL)useOCR {
+    PRGN5Command cmd = {0};
+    cmd.action = PRGN5ActionExtract;
+    cmd.useOCR = useOCR;
+    cmd.allPages = allPages;
+    cmd.startPage = (uint16_t)MAX(0, MIN(65535, startPage));
+    cmd.endPage = (uint16_t)MAX(0, MIN(65535, endPage));
+    [self sendGN5Command:cmd];
+
+    __weak typeof(self) weakSelf = self;
+    self.gn5PingToken += 1;
+    NSUInteger token = self.gn5PingToken;
+    self.gn5GotReply = NO;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf.gn5PingToken != token || strongSelf.gn5GotReply) return;
+        if (strongSelf.pdfCopyView && !strongSelf.pdfCopyView.hidden) {
+            [strongSelf.pdfCopyView showLocalError:@"No response from GoodNotes 5 — make sure it's open."];
+        }
+    });
+}
+
+- (void)pdfCopyViewDidRequestCancel {
+    PRGN5Command cmd = {0};
+    cmd.action = PRGN5ActionCancel;
+    [self sendGN5Command:cmd];
 }
 
 @end

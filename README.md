@@ -22,7 +22,7 @@ A floating, **transparent, segmented Pomodoro timer** tweak for **jailbroken iOS
 | Gesture | Action |
 |---|---|
 | **Single tap** | Start / Pause (one-shot ripple & pop on Start/Pause; steady still bead while running) |
-| **Double tap** | Show / hide today's sessions badge below the ring (tap `▾` to expand past days' history) |
+| **Double tap** | Show / hide today's sessions badge below the ring (`▾` for past days' history, scanner icon for GoodNotes 5 PDF Text Copy / OCR) |
 | **Long press (on ring)** | Open live Settings editor (skipping a study phase adds elapsed study time to today) |
 | **Hold Home button 2s** | Show / hide the floating ring anytime (toggleable in Controls & Settings) |
 | **Drag** | Move circle anywhere on screen (position persists across rotations) |

@@ -143,9 +143,9 @@ jobs:
           Floating transparent segmented Pomodoro timer tweak for **jailbroken iOS / iPadOS (Dopamine rootless, \`iphoneos-arm64\`, iOS 15.0–17.2+)**.
 
           ### What's New in ${GITHUB_REF_NAME}
-          - **Past Days History (Expandable):** Archives each completed day locally (up to 90 days, auto-rolling over at local midnight and migrating your previous saved day on upgrade). Double-tap the ring to show **Today**, then tap the **\`▾\` expand button** right next to it to expand a scrollable list of past days and their sessions/study time.
-          - **Calculate Studied Time on Skip:** Skipping to the next phase during a study phase now calculates and adds your exact elapsed study time to today's total (and counts it as a completed session if skipped within 5 seconds of finishing).
-          - Includes **2 Switchable Presets**, **2s Home Button Hold**, **one-shot Start/Pause animation**, and native Apple Xcode \`clang\` \`arm64e\` PAC ABI build.
+          - **GoodNotes 5 PDF Text Copy & OCR Tool:** Double-tap the floating ring and tap the **PDF scanner icon** next to \`▾\` to copy text from the PDF currently open in **GoodNotes 5**. Choose **All Pages** or a custom **From–To page range** (with a quick **Current** button), and toggle **Use OCR (Vision)** for on-device recognition on scanned PDFs, slides, and images.
+          - **Per-Preset Timer Progress Preservation:** Switching between Preset 1 and Preset 2 (or editing look settings while paused) now saves and restores each preset's paused progress independently (persisted across resprings too).
+          - Includes **Past Days History**, **Elapsed Study Time on Skip**, **2 Switchable Presets**, **2s Home Button Hold**, and native Apple Xcode \`clang\` \`arm64e\` PAC ABI build.
 
           ### Install
           1. Download \`${DEB_NAME}\`.

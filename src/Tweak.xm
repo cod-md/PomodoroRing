@@ -32,6 +32,8 @@ static void PRCancelHomeHoldTimer(void) {
     }
 }
 
+%group PRSpringBoardHooks
+
 %hook SpringBoard
 
 - (void)applicationDidFinishLaunching:(id)application {
@@ -163,3 +165,12 @@ static void PRCancelHomeHoldTimer(void) {
 }
 
 %end
+
+%end
+
+%ctor {
+    NSString *bundleID = [NSBundle mainBundle].bundleIdentifier;
+    if ([bundleID isEqualToString:@"com.apple.springboard"]) {
+        %init(PRSpringBoardHooks);
+    }
+}

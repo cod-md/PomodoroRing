@@ -1,0 +1,676 @@
+#import "PRPDFCopyView.h"
+
+@interface PRPDFCopyView () <UITextFieldDelegate>
+@property (nonatomic, strong) UIVisualEffectView *blurView;
+@property (nonatomic, strong) UIView *statusDot;
+@property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) UIButton *refreshButton;
+
+@property (nonatomic, strong) UISegmentedControl *pagesModeControl;
+@property (nonatomic, strong) UIView *rangeRow;
+@property (nonatomic, strong) UITextField *fromField;
+@property (nonatomic, strong) UITextField *toField;
+@property (nonatomic, strong) UIButton *thisPageButton;
+
+@property (nonatomic, strong) UISwitch *ocrSwitch;
+@property (nonatomic, strong) UIProgressView *progressView;
+@property (nonatomic, strong) UILabel *feedbackLabel;
+@property (nonatomic, strong) UIButton *actionButton;
+
+@property (nonatomic, assign) BOOL isWorking;
+@property (nonatomic, assign) BOOL pdfReachable;
+@property (nonatomic, assign) BOOL pdfReady;
+@property (nonatomic, assign) uint16_t knownTotalPages;
+@property (nonatomic, assign) uint16_t knownCurrentPage;
+@property (nonatomic, assign) BOOL hasUserEditedRange;
+@end
+
+@implementation PRPDFCopyView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.layer.cornerRadius = 22.0;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.layer.shadowColor = [UIColor blackColor].CGColor;
+        self.layer.shadowOpacity = 0.45;
+        self.layer.shadowRadius = 22.0;
+        self.layer.shadowOffset = CGSizeMake(0, 10);
+
+        UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark];
+        _blurView = [[UIVisualEffectView alloc] initWithEffect:blur];
+        _blurView.translatesAutoresizingMaskIntoConstraints = NO;
+        _blurView.layer.cornerRadius = 22.0;
+        _blurView.layer.cornerCurve = kCACornerCurveContinuous;
+        _blurView.layer.masksToBounds = YES;
+        _blurView.layer.borderWidth = 1.0;
+        _blurView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+        [self addSubview:_blurView];
+
+        UIView *host = _blurView.contentView;
+
+        // Drag from header bar
+        UIPanGestureRecognizer *drag = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleHeaderDrag:)];
+        [host addGestureRecognizer:drag];
+
+        // Dismiss keyboard when tapping card background
+        UITapGestureRecognizer *dismissTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleBackgroundTap)];
+        dismissTap.cancelsTouchesInView = NO;
+        [host addGestureRecognizer:dismissTap];
+
+        UILabel *titleLabel = [[UILabel alloc] init];
+        titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        titleLabel.text = @"PDF Text Copy";
+        titleLabel.textColor = [UIColor whiteColor];
+        titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold];
+        [host addSubview:titleLabel];
+
+        UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        closeBtn.translatesAutoresizingMaskIntoConstraints = NO;
+        [closeBtn setTitle:@"Done" forState:UIControlStateNormal];
+        closeBtn.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        [closeBtn setTitleColor:[UIColor systemTealColor] forState:UIControlStateNormal];
+        [closeBtn addTarget:self action:@selector(handleClose) forControlEvents:UIControlEventTouchUpInside];
+        [host addSubview:closeBtn];
+
+        UIStackView *stack = [[UIStackView alloc] init];
+        stack.translatesAutoresizingMaskIntoConstraints = NO;
+        stack.axis = UILayoutConstraintAxisVertical;
+        stack.spacing = 12.0;
+        [host addSubview:stack];
+
+        // Status Card
+        UIView *statusCard = [self makeCardView];
+        _statusDot = [[UIView alloc] init];
+        _statusDot.translatesAutoresizingMaskIntoConstraints = NO;
+        _statusDot.layer.cornerRadius = 4.5;
+        _statusDot.backgroundColor = [UIColor systemOrangeColor];
+        [statusCard addSubview:_statusDot];
+
+        _statusLabel = [[UILabel alloc] init];
+        _statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _statusLabel.text = @"Checking GoodNotes 5…";
+        _statusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+        _statusLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+        _statusLabel.numberOfLines = 2;
+        [statusCard addSubview:_statusLabel];
+
+        _refreshButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        _refreshButton.translatesAutoresizingMaskIntoConstraints = NO;
+        _refreshButton.tintColor = [UIColor colorWithWhite:1.0 alpha:0.84];
+        _refreshButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        _refreshButton.layer.cornerRadius = 14.0;
+        UIImage *refreshImg = [UIImage systemImageNamed:@"arrow.clockwise"
+                                      withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightBold]];
+        if (refreshImg) {
+            [_refreshButton setImage:refreshImg forState:UIControlStateNormal];
+        } else {
+            [_refreshButton setTitle:@"↻" forState:UIControlStateNormal];
+        }
+        [_refreshButton addTarget:self action:@selector(handleRefresh) forControlEvents:UIControlEventTouchUpInside];
+        [statusCard addSubview:_refreshButton];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [_statusDot.leadingAnchor constraintEqualToAnchor:statusCard.leadingAnchor constant:12],
+            [_statusDot.centerYAnchor constraintEqualToAnchor:statusCard.centerYAnchor],
+            [_statusDot.widthAnchor constraintEqualToConstant:9],
+            [_statusDot.heightAnchor constraintEqualToConstant:9],
+
+            [_refreshButton.trailingAnchor constraintEqualToAnchor:statusCard.trailingAnchor constant:-10],
+            [_refreshButton.centerYAnchor constraintEqualToAnchor:statusCard.centerYAnchor],
+            [_refreshButton.widthAnchor constraintEqualToConstant:28],
+            [_refreshButton.heightAnchor constraintEqualToConstant:28],
+
+            [_statusLabel.leadingAnchor constraintEqualToAnchor:_statusDot.trailingAnchor constant:9],
+            [_statusLabel.trailingAnchor constraintEqualToAnchor:_refreshButton.leadingAnchor constant:-8],
+            [_statusLabel.topAnchor constraintEqualToAnchor:statusCard.topAnchor constant:10],
+            [_statusLabel.bottomAnchor constraintEqualToAnchor:statusCard.bottomAnchor constant:-10],
+        ]];
+        [stack addArrangedSubview:statusCard];
+
+        // Pages Card
+        UIView *pagesCard = [self makeCardView];
+        UIStackView *pagesStack = [[UIStackView alloc] init];
+        pagesStack.translatesAutoresizingMaskIntoConstraints = NO;
+        pagesStack.axis = UILayoutConstraintAxisVertical;
+        pagesStack.spacing = 10.0;
+        [pagesCard addSubview:pagesStack];
+
+        UILabel *pagesHeader = [[UILabel alloc] init];
+        pagesHeader.text = @"PAGES";
+        pagesHeader.textColor = [UIColor colorWithWhite:1.0 alpha:0.55];
+        pagesHeader.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+        [pagesStack addArrangedSubview:pagesHeader];
+
+        _pagesModeControl = [[UISegmentedControl alloc] initWithItems:@[@"All Pages", @"Page Range"]];
+        _pagesModeControl.selectedSegmentIndex = 0;
+        _pagesModeControl.selectedSegmentTintColor = [UIColor colorWithRed:0.10 green:0.56 blue:0.62 alpha:0.95];
+        [_pagesModeControl setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor whiteColor]}
+                                         forState:UIControlStateSelected];
+        [_pagesModeControl setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.78]}
+                                         forState:UIControlStateNormal];
+        [_pagesModeControl addTarget:self action:@selector(handlePagesModeChanged) forControlEvents:UIControlEventValueChanged];
+        [pagesStack addArrangedSubview:_pagesModeControl];
+
+        _rangeRow = [[UIView alloc] init];
+        _rangeRow.hidden = YES;
+
+        UILabel *fromLbl = [[UILabel alloc] init];
+        fromLbl.translatesAutoresizingMaskIntoConstraints = NO;
+        fromLbl.text = @"From";
+        fromLbl.textColor = [UIColor colorWithWhite:1.0 alpha:0.80];
+        fromLbl.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+        [_rangeRow addSubview:fromLbl];
+
+        _fromField = [self makePageNumberFieldWithPlaceholder:@"1"];
+        [_rangeRow addSubview:_fromField];
+
+        UILabel *toLbl = [[UILabel alloc] init];
+        toLbl.translatesAutoresizingMaskIntoConstraints = NO;
+        toLbl.text = @"To";
+        toLbl.textColor = [UIColor colorWithWhite:1.0 alpha:0.80];
+        toLbl.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+        [_rangeRow addSubview:toLbl];
+
+        _toField = [self makePageNumberFieldWithPlaceholder:@"1"];
+        [_rangeRow addSubview:_toField];
+
+        _thisPageButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        _thisPageButton.translatesAutoresizingMaskIntoConstraints = NO;
+        [_thisPageButton setTitle:@"Current" forState:UIControlStateNormal];
+        _thisPageButton.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+        [_thisPageButton setTitleColor:[UIColor systemTealColor] forState:UIControlStateNormal];
+        _thisPageButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        _thisPageButton.layer.cornerRadius = 8.0;
+        [_thisPageButton addTarget:self action:@selector(handleFillCurrentPage) forControlEvents:UIControlEventTouchUpInside];
+        [_rangeRow addSubview:_thisPageButton];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [fromLbl.leadingAnchor constraintEqualToAnchor:_rangeRow.leadingAnchor],
+            [fromLbl.centerYAnchor constraintEqualToAnchor:_rangeRow.centerYAnchor],
+
+            [_fromField.leadingAnchor constraintEqualToAnchor:fromLbl.trailingAnchor constant:6],
+            [_fromField.centerYAnchor constraintEqualToAnchor:_rangeRow.centerYAnchor],
+            [_fromField.widthAnchor constraintEqualToConstant:62],
+            [_fromField.heightAnchor constraintEqualToConstant:34],
+
+            [toLbl.leadingAnchor constraintEqualToAnchor:_fromField.trailingAnchor constant:12],
+            [toLbl.centerYAnchor constraintEqualToAnchor:_rangeRow.centerYAnchor],
+
+            [_toField.leadingAnchor constraintEqualToAnchor:toLbl.trailingAnchor constant:6],
+            [_toField.centerYAnchor constraintEqualToAnchor:_rangeRow.centerYAnchor],
+            [_toField.widthAnchor constraintEqualToConstant:62],
+            [_toField.heightAnchor constraintEqualToConstant:34],
+
+            [_thisPageButton.leadingAnchor constraintGreaterThanOrEqualToAnchor:_toField.trailingAnchor constant:10],
+            [_thisPageButton.trailingAnchor constraintEqualToAnchor:_rangeRow.trailingAnchor],
+            [_thisPageButton.centerYAnchor constraintEqualToAnchor:_rangeRow.centerYAnchor],
+            [_thisPageButton.widthAnchor constraintEqualToConstant:66],
+            [_thisPageButton.heightAnchor constraintEqualToConstant:32],
+
+            [_rangeRow.heightAnchor constraintEqualToConstant:36],
+        ]];
+        [pagesStack addArrangedSubview:_rangeRow];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [pagesStack.topAnchor constraintEqualToAnchor:pagesCard.topAnchor constant:12],
+            [pagesStack.bottomAnchor constraintEqualToAnchor:pagesCard.bottomAnchor constant:-12],
+            [pagesStack.leadingAnchor constraintEqualToAnchor:pagesCard.leadingAnchor constant:12],
+            [pagesStack.trailingAnchor constraintEqualToAnchor:pagesCard.trailingAnchor constant:-12],
+            [_pagesModeControl.heightAnchor constraintEqualToConstant:30],
+        ]];
+        [stack addArrangedSubview:pagesCard];
+
+        // OCR Card
+        UIView *ocrCard = [self makeCardView];
+        UILabel *ocrTitle = [[UILabel alloc] init];
+        ocrTitle.translatesAutoresizingMaskIntoConstraints = NO;
+        ocrTitle.text = @"Use OCR (Vision)";
+        ocrTitle.textColor = [UIColor whiteColor];
+        ocrTitle.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+        [ocrCard addSubview:ocrTitle];
+
+        UILabel *ocrSub = [[UILabel alloc] init];
+        ocrSub.translatesAutoresizingMaskIntoConstraints = NO;
+        ocrSub.text = @"For scanned PDFs, images & slides (on-device)";
+        ocrSub.textColor = [UIColor colorWithWhite:1.0 alpha:0.60];
+        ocrSub.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+        ocrSub.numberOfLines = 2;
+        [ocrCard addSubview:ocrSub];
+
+        _ocrSwitch = [[UISwitch alloc] init];
+        _ocrSwitch.translatesAutoresizingMaskIntoConstraints = NO;
+        _ocrSwitch.onTintColor = [UIColor colorWithRed:0.10 green:0.56 blue:0.62 alpha:0.95];
+        _ocrSwitch.on = [[NSUserDefaults standardUserDefaults] boolForKey:kPRPDFUseOCRDefaultsKey];
+        [_ocrSwitch addTarget:self action:@selector(handleOCRToggle) forControlEvents:UIControlEventValueChanged];
+        [ocrCard addSubview:_ocrSwitch];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [_ocrSwitch.trailingAnchor constraintEqualToAnchor:ocrCard.trailingAnchor constant:-12],
+            [_ocrSwitch.centerYAnchor constraintEqualToAnchor:ocrCard.centerYAnchor],
+
+            [ocrTitle.topAnchor constraintEqualToAnchor:ocrCard.topAnchor constant:11],
+            [ocrTitle.leadingAnchor constraintEqualToAnchor:ocrCard.leadingAnchor constant:12],
+            [ocrTitle.trailingAnchor constraintLessThanOrEqualToAnchor:_ocrSwitch.leadingAnchor constant:-10],
+
+            [ocrSub.topAnchor constraintEqualToAnchor:ocrTitle.bottomAnchor constant:2],
+            [ocrSub.leadingAnchor constraintEqualToAnchor:ocrCard.leadingAnchor constant:12],
+            [ocrSub.trailingAnchor constraintEqualToAnchor:_ocrSwitch.leadingAnchor constant:-10],
+            [ocrSub.bottomAnchor constraintEqualToAnchor:ocrCard.bottomAnchor constant:-11],
+        ]];
+        [stack addArrangedSubview:ocrCard];
+
+        // Progress + feedback area
+        _progressView = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+        _progressView.progressTintColor = [UIColor systemTealColor];
+        _progressView.trackTintColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+        _progressView.hidden = YES;
+        [stack addArrangedSubview:_progressView];
+
+        _feedbackLabel = [[UILabel alloc] init];
+        _feedbackLabel.text = @"";
+        _feedbackLabel.textAlignment = NSTextAlignmentCenter;
+        _feedbackLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.78];
+        _feedbackLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+        _feedbackLabel.numberOfLines = 2;
+        [stack addArrangedSubview:_feedbackLabel];
+
+        // Primary action button
+        _actionButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        _actionButton.layer.cornerRadius = 12.0;
+        _actionButton.layer.cornerCurve = kCACornerCurveContinuous;
+        _actionButton.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
+        [_actionButton setTitle:@"Copy Text" forState:UIControlStateNormal];
+        [_actionButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        _actionButton.backgroundColor = [UIColor colorWithRed:0.10 green:0.56 blue:0.62 alpha:0.95];
+        [_actionButton addTarget:self action:@selector(handleActionTap) forControlEvents:UIControlEventTouchUpInside];
+        [stack addArrangedSubview:_actionButton];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [_blurView.topAnchor constraintEqualToAnchor:self.topAnchor],
+            [_blurView.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+            [_blurView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+            [_blurView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+
+            [titleLabel.topAnchor constraintEqualToAnchor:host.topAnchor constant:16],
+            [titleLabel.leadingAnchor constraintEqualToAnchor:host.leadingAnchor constant:18],
+
+            [closeBtn.centerYAnchor constraintEqualToAnchor:titleLabel.centerYAnchor],
+            [closeBtn.trailingAnchor constraintEqualToAnchor:host.trailingAnchor constant:-18],
+
+            [stack.topAnchor constraintEqualToAnchor:titleLabel.bottomAnchor constant:14],
+            [stack.leadingAnchor constraintEqualToAnchor:host.leadingAnchor constant:16],
+            [stack.trailingAnchor constraintEqualToAnchor:host.trailingAnchor constant:-16],
+            [stack.bottomAnchor constraintLessThanOrEqualToAnchor:host.bottomAnchor constant:-16],
+
+            [_actionButton.heightAnchor constraintEqualToConstant:44],
+        ]];
+    }
+    return self;
+}
+
+- (UIView *)makeCardView {
+    UIView *card = [[UIView alloc] init];
+    card.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    card.layer.cornerRadius = 14.0;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.layer.borderWidth = 0.75;
+    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
+    return card;
+}
+
+- (UITextField *)makePageNumberFieldWithPlaceholder:(NSString *)placeholder {
+    UITextField *tf = [[UITextField alloc] init];
+    tf.translatesAutoresizingMaskIntoConstraints = NO;
+    tf.delegate = self;
+    tf.keyboardType = UIKeyboardTypeNumberPad;
+    tf.textAlignment = NSTextAlignmentCenter;
+    tf.textColor = [UIColor whiteColor];
+    tf.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightSemibold];
+    tf.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.32];
+    tf.layer.cornerRadius = 8.0;
+    tf.layer.borderWidth = 0.75;
+    tf.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+    tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:placeholder
+                                                               attributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.35]}];
+    [tf addTarget:self action:@selector(handleRangeFieldEdited) forControlEvents:UIControlEventEditingChanged];
+    return tf;
+}
+
+- (CGFloat)preferredHeight {
+    BOOL showRange = (self.pagesModeControl.selectedSegmentIndex == 1);
+    return showRange ? 446.0 : 396.0;
+}
+
+- (void)prepareForPresentation {
+    self.ocrSwitch.on = [[NSUserDefaults standardUserDefaults] boolForKey:kPRPDFUseOCRDefaultsKey];
+    self.hasUserEditedRange = NO;
+    self.feedbackLabel.text = @"";
+    self.feedbackLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.78];
+    self.progressView.hidden = YES;
+    self.progressView.progress = 0.0;
+    self.isWorking = NO;
+    [self syncActionButtonAppearance];
+}
+
+- (void)showPingInProgress {
+    if (self.isWorking) return;
+    self.statusDot.backgroundColor = [UIColor systemTealColor];
+    self.statusLabel.text = @"Checking GoodNotes 5…";
+}
+
+- (void)showLocalError:(NSString *)message {
+    self.isWorking = NO;
+    self.progressView.hidden = YES;
+    self.feedbackLabel.text = message ?: @"";
+    self.feedbackLabel.textColor = [UIColor systemOrangeColor];
+    [self syncActionButtonAppearance];
+}
+
+- (void)syncActionButtonAppearance {
+    if (self.isWorking) {
+        [self.actionButton setTitle:@"Cancel" forState:UIControlStateNormal];
+        self.actionButton.backgroundColor = [UIColor colorWithRed:0.86 green:0.24 blue:0.28 alpha:0.92];
+    } else {
+        [self.actionButton setTitle:@"Copy Text" forState:UIControlStateNormal];
+        self.actionButton.backgroundColor = [UIColor colorWithRed:0.10 green:0.56 blue:0.62 alpha:0.95];
+    }
+    BOOL controlsEnabled = !self.isWorking;
+    self.pagesModeControl.enabled = controlsEnabled;
+    self.fromField.enabled = controlsEnabled;
+    self.toField.enabled = controlsEnabled;
+    self.thisPageButton.enabled = controlsEnabled;
+    self.ocrSwitch.enabled = controlsEnabled;
+    self.refreshButton.enabled = controlsEnabled;
+}
+
+- (void)prefillRangeFieldsIfNeeded {
+    if (self.hasUserEditedRange) return;
+    if (self.knownTotalPages > 0) {
+        uint16_t cur = (self.knownCurrentPage >= 1 && self.knownCurrentPage <= self.knownTotalPages)
+            ? self.knownCurrentPage : 1;
+        self.fromField.text = [NSString stringWithFormat:@"%u", cur];
+        self.toField.text = [NSString stringWithFormat:@"%u", self.knownTotalPages];
+    }
+}
+
+- (void)updateWithGoodNotesState:(PRGN5State)state reachable:(BOOL)reachable {
+    self.pdfReachable = reachable;
+    if (!reachable) {
+        self.pdfReady = NO;
+        self.isWorking = NO;
+        self.progressView.hidden = YES;
+        self.statusDot.backgroundColor = [UIColor systemOrangeColor];
+        self.statusLabel.text = @"Open a PDF in GoodNotes 5 first";
+        [self syncActionButtonAppearance];
+        return;
+    }
+
+    if (state.totalPages > 0) {
+        self.knownTotalPages = state.totalPages;
+    }
+    if (state.currentPage > 0) {
+        self.knownCurrentPage = state.currentPage;
+    }
+
+    switch (state.status) {
+        case PRGN5StatusNoPDF:
+            self.pdfReady = NO;
+            self.isWorking = NO;
+            self.progressView.hidden = YES;
+            self.statusDot.backgroundColor = [UIColor systemOrangeColor];
+            self.statusLabel.text = @"No PDF detected yet — open or scroll a page in GoodNotes 5";
+            break;
+
+        case PRGN5StatusReady: {
+            self.isWorking = NO;
+            self.progressView.hidden = YES;
+            BOOL usable = (state.hasURL || state.hasProvider);
+            self.pdfReady = usable;
+            if (usable) {
+                self.statusDot.backgroundColor = [UIColor systemGreenColor];
+                if (state.currentPage >= 1 && state.currentPage <= state.totalPages) {
+                    self.statusLabel.text = [NSString stringWithFormat:@"GoodNotes 5 PDF · %u pages (viewing p. %u)",
+                                             state.totalPages, state.currentPage];
+                } else {
+                    self.statusLabel.text = [NSString stringWithFormat:@"GoodNotes 5 PDF · %u pages ready",
+                                             state.totalPages];
+                }
+            } else {
+                self.statusDot.backgroundColor = [UIColor systemOrangeColor];
+                self.statusLabel.text = [NSString stringWithFormat:@"PDF seen (%u pages) — reopen it once in GoodNotes 5 to copy",
+                                         state.totalPages];
+            }
+            [self prefillRangeFieldsIfNeeded];
+            break;
+        }
+
+        case PRGN5StatusWorking:
+            self.pdfReady = YES;
+            self.isWorking = YES;
+            self.progressView.hidden = NO;
+            self.statusDot.backgroundColor = [UIColor systemTealColor];
+            if (state.totalPages > 0) {
+                self.statusLabel.text = [NSString stringWithFormat:@"GoodNotes 5 PDF · %u pages", state.totalPages];
+            }
+            if (self.pagesModeControl.selectedSegmentIndex == 0 && state.totalPages > 0) {
+                float frac = (float)state.processedCount / (float)state.totalPages;
+                self.progressView.progress = fminf(1.0f, fmaxf(0.0f, frac));
+                self.feedbackLabel.text = [NSString stringWithFormat:@"Reading page %u of %u…",
+                                           state.currentPage, state.totalPages];
+            } else {
+                NSInteger s = MAX(1, [self.fromField.text integerValue]);
+                NSInteger e = MAX(s, [self.toField.text integerValue]);
+                if (state.totalPages > 0) e = MIN(e, (NSInteger)state.totalPages);
+                NSInteger span = MAX(1, (e - s) + 1);
+                float frac = (float)state.processedCount / (float)span;
+                self.progressView.progress = fminf(1.0f, fmaxf(0.0f, frac));
+                self.feedbackLabel.text = [NSString stringWithFormat:@"Reading page %u (%u / %ld)…",
+                                           state.currentPage, state.processedCount, (long)span];
+            }
+            self.feedbackLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+            break;
+
+        case PRGN5StatusDone:
+            self.isWorking = NO;
+            self.pdfReady = YES;
+            self.progressView.hidden = YES;
+            self.progressView.progress = 1.0;
+            self.statusDot.backgroundColor = [UIColor systemGreenColor];
+            if (self.feedbackLabel.text.length == 0 || [self.feedbackLabel.text hasPrefix:@"Reading"]) {
+                self.feedbackLabel.text = @"Copied to clipboard";
+                self.feedbackLabel.textColor = [UIColor systemGreenColor];
+            }
+            break;
+
+        case PRGN5StatusCancelled:
+            self.isWorking = NO;
+            self.progressView.hidden = YES;
+            self.statusDot.backgroundColor = self.pdfReady ? [UIColor systemGreenColor] : [UIColor systemOrangeColor];
+            self.feedbackLabel.text = @"Cancelled";
+            self.feedbackLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
+            break;
+
+        case PRGN5StatusError:
+            self.isWorking = NO;
+            self.progressView.hidden = YES;
+            self.statusDot.backgroundColor = [UIColor systemOrangeColor];
+            self.feedbackLabel.text = [self messageForErrorCode:state.errorCode totalPages:state.totalPages];
+            self.feedbackLabel.textColor = [UIColor systemOrangeColor];
+            break;
+    }
+
+    [self syncActionButtonAppearance];
+}
+
+- (void)updateWithResult:(PRGN5Result)result state:(PRGN5State)state {
+    self.isWorking = NO;
+    self.progressView.hidden = YES;
+    self.statusDot.backgroundColor = [UIColor systemGreenColor];
+
+    NSNumberFormatter *fmt = [[NSNumberFormatter alloc] init];
+    fmt.numberStyle = NSNumberFormatterDecimalStyle;
+    NSString *charsStr = [fmt stringFromNumber:@(result.charCount)] ?: [NSString stringWithFormat:@"%u", result.charCount];
+    NSString *pageNoun = (result.pagesExtracted == 1) ? @"page" : @"pages";
+    NSString *modeNote = result.ocrUsed ? @" (OCR)" : @"";
+    self.feedbackLabel.text = [NSString stringWithFormat:@"Copied %@ chars from %u %@%@",
+                               charsStr, result.pagesExtracted, pageNoun, modeNote];
+    self.feedbackLabel.textColor = [UIColor systemGreenColor];
+    [self syncActionButtonAppearance];
+}
+
+- (NSString *)messageForErrorCode:(PRGN5ErrorCode)code totalPages:(uint16_t)total {
+    switch (code) {
+        case PRGN5ErrorNoPDF:
+            return @"Open a PDF in GoodNotes 5 first.";
+        case PRGN5ErrorInvalidRange:
+            return total > 0
+                ? [NSString stringWithFormat:@"Invalid page range (enter 1–%u).", total]
+                : @"Invalid page range.";
+        case PRGN5ErrorEmptyText:
+            return self.ocrSwitch.on
+                ? @"No text detected on the selected pages."
+                : @"No embedded text found — turn on OCR and try again.";
+        case PRGN5ErrorVisionUnavailable:
+            return @"Apple Vision OCR is unavailable on this device.";
+        case PRGN5ErrorBusy:
+            return @"Already copying — please wait or tap Cancel.";
+        case PRGN5ErrorReadFailed:
+        default:
+            return @"Couldn't read the PDF — try reopening it in GoodNotes 5.";
+    }
+}
+
+#pragma mark - Actions
+
+- (void)handleHeaderDrag:(UIPanGestureRecognizer *)pan {
+    if (!self.superview) return;
+    CGPoint loc = [pan locationInView:self];
+    if (pan.state == UIGestureRecognizerStateBegan && loc.y > 54.0) {
+        pan.enabled = NO;
+        pan.enabled = YES;
+        return;
+    }
+    CGPoint delta = [pan translationInView:self.superview];
+    [pan setTranslation:CGPointZero inView:self.superview];
+    CGPoint c = CGPointMake(self.center.x + delta.x, self.center.y + delta.y);
+    CGRect b = self.superview.bounds;
+    CGFloat halfW = self.bounds.size.width * 0.5;
+    CGFloat halfH = self.bounds.size.height * 0.5;
+    c.x = fmin(b.size.width - halfW + 40.0, fmax(halfW - 40.0, c.x));
+    c.y = fmin(b.size.height - halfH + 60.0, fmax(halfH, c.y));
+    self.center = c;
+}
+
+- (void)handleBackgroundTap {
+    [self endEditing:YES];
+}
+
+- (void)handleClose {
+    [self endEditing:YES];
+    if ([self.delegate respondsToSelector:@selector(pdfCopyViewDidRequestClose)]) {
+        [self.delegate pdfCopyViewDidRequestClose];
+    }
+}
+
+- (void)handleRefresh {
+    [self endEditing:YES];
+    [self showPingInProgress];
+    if ([self.delegate respondsToSelector:@selector(pdfCopyViewDidRequestRefresh)]) {
+        [self.delegate pdfCopyViewDidRequestRefresh];
+    }
+}
+
+- (void)handlePagesModeChanged {
+    [self endEditing:YES];
+    BOOL showRange = (self.pagesModeControl.selectedSegmentIndex == 1);
+    self.rangeRow.hidden = !showRange;
+    if (showRange) {
+        [self prefillRangeFieldsIfNeeded];
+    }
+    if (self.onPreferredHeightChanged) {
+        self.onPreferredHeightChanged([self preferredHeight]);
+    }
+}
+
+- (void)handleRangeFieldEdited {
+    self.hasUserEditedRange = YES;
+}
+
+- (void)handleFillCurrentPage {
+    self.hasUserEditedRange = YES;
+    uint16_t cur = (self.knownCurrentPage >= 1) ? self.knownCurrentPage : 1;
+    NSString *s = [NSString stringWithFormat:@"%u", cur];
+    self.fromField.text = s;
+    self.toField.text = s;
+}
+
+- (void)handleOCRToggle {
+    [[NSUserDefaults standardUserDefaults] setBool:self.ocrSwitch.on forKey:kPRPDFUseOCRDefaultsKey];
+}
+
+- (void)handleActionTap {
+    [self endEditing:YES];
+    if (self.isWorking) {
+        if ([self.delegate respondsToSelector:@selector(pdfCopyViewDidRequestCancel)]) {
+            [self.delegate pdfCopyViewDidRequestCancel];
+        }
+        return;
+    }
+
+    if (!self.pdfReachable) {
+        [self showLocalError:@"Open a PDF in GoodNotes 5 first."];
+        return;
+    }
+
+    BOOL allPages = (self.pagesModeControl.selectedSegmentIndex == 0);
+    NSInteger startPage = 1;
+    NSInteger endPage = 0;
+
+    if (!allPages) {
+        NSString *fromStr = [self.fromField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSString *toStr = [self.toField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (fromStr.length == 0 || toStr.length == 0) {
+            [self showLocalError:@"Enter both From and To page numbers."];
+            return;
+        }
+        startPage = [fromStr integerValue];
+        endPage = [toStr integerValue];
+        if (startPage < 1 || endPage < 1 || startPage > endPage) {
+            [self showLocalError:@"Invalid page range (From must be ≤ To)."];
+            return;
+        }
+        if (self.knownTotalPages > 0 && startPage > (NSInteger)self.knownTotalPages) {
+            [self showLocalError:[NSString stringWithFormat:@"Start page exceeds total (%u pages).", self.knownTotalPages]];
+            return;
+        }
+        if (self.knownTotalPages > 0 && endPage > (NSInteger)self.knownTotalPages) {
+            endPage = self.knownTotalPages;
+            self.toField.text = [NSString stringWithFormat:@"%ld", (long)endPage];
+        }
+    }
+
+    self.isWorking = YES;
+    self.progressView.hidden = NO;
+    self.progressView.progress = 0.0;
+    self.feedbackLabel.text = self.ocrSwitch.on ? @"Starting Vision OCR…" : @"Extracting text…";
+    self.feedbackLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+    [self syncActionButtonAppearance];
+
+    if ([self.delegate respondsToSelector:@selector(pdfCopyViewDidRequestExtractAllPages:startPage:endPage:useOCR:)]) {
+        [self.delegate pdfCopyViewDidRequestExtractAllPages:allPages
+                                                  startPage:startPage
+                                                    endPage:endPage
+                                                     useOCR:self.ocrSwitch.on];
+    }
+}
+
+#pragma mark - UITextFieldDelegate
+
+- (BOOL)textField:(UITextField *)textField shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)string {
+    if (string.length == 0) return YES;
+    NSCharacterSet *nonDigits = [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
+    return ([string rangeOfCharacterFromSet:nonDigits].location == NSNotFound);
+}
+
+@end
