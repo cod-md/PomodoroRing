@@ -11,6 +11,11 @@
 @property (nonatomic, strong) UITextField *fromField;
 @property (nonatomic, strong) UITextField *toField;
 @property (nonatomic, strong) UIButton *thisPageButton;
+@property (nonatomic, strong) UIView *offsetRow;
+@property (nonatomic, strong) UIButton *offsetMinusButton;
+@property (nonatomic, strong) UIButton *offsetPlusButton;
+@property (nonatomic, strong) UILabel *offsetValueLabel;
+@property (nonatomic, strong) UILabel *offsetPreviewLabel;
 
 @property (nonatomic, strong) UISwitch *ocrSwitch;
 @property (nonatomic, strong) UIProgressView *progressView;
@@ -27,6 +32,7 @@
 @property (nonatomic, assign) PRGN5Diag lastDiag;
 @property (nonatomic, assign) BOOL hasPageInfo;
 @property (nonatomic, assign) PRGN5PageInfo lastPageInfo;
+@property (nonatomic, assign) NSInteger addedPagesBefore;
 @end
 
 @implementation PRPDFCopyView
@@ -216,6 +222,80 @@
         ]];
         [pagesStack addArrangedSubview:_rangeRow];
 
+        _offsetRow = [[UIView alloc] init];
+        _offsetRow.hidden = YES;
+
+        UILabel *offsetTitle = [[UILabel alloc] init];
+        offsetTitle.translatesAutoresizingMaskIntoConstraints = NO;
+        offsetTitle.text = @"Added before";
+        offsetTitle.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
+        offsetTitle.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+        [_offsetRow addSubview:offsetTitle];
+
+        _offsetMinusButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        _offsetMinusButton.translatesAutoresizingMaskIntoConstraints = NO;
+        [_offsetMinusButton setTitle:@"−" forState:UIControlStateNormal];
+        _offsetMinusButton.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightBold];
+        [_offsetMinusButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        _offsetMinusButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+        _offsetMinusButton.layer.cornerRadius = 7.0;
+        [_offsetMinusButton addTarget:self action:@selector(handleOffsetMinus) forControlEvents:UIControlEventTouchUpInside];
+        [_offsetRow addSubview:_offsetMinusButton];
+
+        _offsetValueLabel = [[UILabel alloc] init];
+        _offsetValueLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _offsetValueLabel.text = @"0";
+        _offsetValueLabel.textAlignment = NSTextAlignmentCenter;
+        _offsetValueLabel.textColor = [UIColor whiteColor];
+        _offsetValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightBold];
+        [_offsetRow addSubview:_offsetValueLabel];
+
+        _offsetPlusButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        _offsetPlusButton.translatesAutoresizingMaskIntoConstraints = NO;
+        [_offsetPlusButton setTitle:@"+" forState:UIControlStateNormal];
+        _offsetPlusButton.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightBold];
+        [_offsetPlusButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        _offsetPlusButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+        _offsetPlusButton.layer.cornerRadius = 7.0;
+        [_offsetPlusButton addTarget:self action:@selector(handleOffsetPlus) forControlEvents:UIControlEventTouchUpInside];
+        [_offsetRow addSubview:_offsetPlusButton];
+
+        _offsetPreviewLabel = [[UILabel alloc] init];
+        _offsetPreviewLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _offsetPreviewLabel.text = @"";
+        _offsetPreviewLabel.textAlignment = NSTextAlignmentRight;
+        _offsetPreviewLabel.textColor = [UIColor systemTealColor];
+        _offsetPreviewLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightSemibold];
+        _offsetPreviewLabel.adjustsFontSizeToFitWidth = YES;
+        _offsetPreviewLabel.minimumScaleFactor = 0.75;
+        [_offsetRow addSubview:_offsetPreviewLabel];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [offsetTitle.leadingAnchor constraintEqualToAnchor:_offsetRow.leadingAnchor],
+            [offsetTitle.centerYAnchor constraintEqualToAnchor:_offsetRow.centerYAnchor],
+
+            [_offsetMinusButton.leadingAnchor constraintEqualToAnchor:offsetTitle.trailingAnchor constant:8],
+            [_offsetMinusButton.centerYAnchor constraintEqualToAnchor:_offsetRow.centerYAnchor],
+            [_offsetMinusButton.widthAnchor constraintEqualToConstant:28],
+            [_offsetMinusButton.heightAnchor constraintEqualToConstant:26],
+
+            [_offsetValueLabel.leadingAnchor constraintEqualToAnchor:_offsetMinusButton.trailingAnchor constant:2],
+            [_offsetValueLabel.centerYAnchor constraintEqualToAnchor:_offsetRow.centerYAnchor],
+            [_offsetValueLabel.widthAnchor constraintEqualToConstant:24],
+
+            [_offsetPlusButton.leadingAnchor constraintEqualToAnchor:_offsetValueLabel.trailingAnchor constant:2],
+            [_offsetPlusButton.centerYAnchor constraintEqualToAnchor:_offsetRow.centerYAnchor],
+            [_offsetPlusButton.widthAnchor constraintEqualToConstant:28],
+            [_offsetPlusButton.heightAnchor constraintEqualToConstant:26],
+
+            [_offsetPreviewLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:_offsetPlusButton.trailingAnchor constant:8],
+            [_offsetPreviewLabel.trailingAnchor constraintEqualToAnchor:_offsetRow.trailingAnchor],
+            [_offsetPreviewLabel.centerYAnchor constraintEqualToAnchor:_offsetRow.centerYAnchor],
+
+            [_offsetRow.heightAnchor constraintEqualToConstant:30],
+        ]];
+        [pagesStack addArrangedSubview:_offsetRow];
+
         [NSLayoutConstraint activateConstraints:@[
             [pagesStack.topAnchor constraintEqualToAnchor:pagesCard.topAnchor constant:12],
             [pagesStack.bottomAnchor constraintEqualToAnchor:pagesCard.bottomAnchor constant:-12],
@@ -341,9 +421,69 @@
     return tf;
 }
 
+- (NSInteger)maxExtraGoodNotesPages {
+    if (!self.hasPageInfo || !self.lastPageInfo.hasGNIndicator || self.knownTotalPages == 0) {
+        return 0;
+    }
+    if (self.lastPageInfo.gnTotalPages > self.knownTotalPages) {
+        return (NSInteger)(self.lastPageInfo.gnTotalPages - self.knownTotalPages);
+    }
+    return 0;
+}
+
+- (void)syncOffsetRowAndNotifyHeightIfNeeded {
+    NSInteger maxExtra = [self maxExtraGoodNotesPages];
+    if (self.addedPagesBefore > maxExtra) self.addedPagesBefore = maxExtra;
+    if (self.addedPagesBefore < 0) self.addedPagesBefore = 0;
+
+    BOOL showRange = (self.pagesModeControl.selectedSegmentIndex == 1);
+    BOOL shouldShowOffset = (showRange && maxExtra > 0);
+    BOOL changed = (self.offsetRow.hidden == shouldShowOffset);
+    self.offsetRow.hidden = !shouldShowOffset;
+
+    self.offsetValueLabel.text = [NSString stringWithFormat:@"%ld", (long)self.addedPagesBefore];
+    self.offsetMinusButton.enabled = (!self.isWorking && self.addedPagesBefore > 0);
+    self.offsetPlusButton.enabled = (!self.isWorking && self.addedPagesBefore < maxExtra);
+    self.offsetMinusButton.alpha = self.offsetMinusButton.enabled ? 1.0 : 0.4;
+    self.offsetPlusButton.alpha = self.offsetPlusButton.enabled ? 1.0 : 0.4;
+
+    if (shouldShowOffset) {
+        NSInteger s = [self.fromField.text integerValue];
+        NSInteger e = [self.toField.text integerValue];
+        if (s >= 1 && e >= s) {
+            NSInteger pdfS = s - self.addedPagesBefore;
+            NSInteger pdfE = e - self.addedPagesBefore;
+            if (pdfE < 1) {
+                self.offsetPreviewLabel.text = @"Added only";
+                self.offsetPreviewLabel.textColor = [UIColor systemOrangeColor];
+            } else {
+                if (pdfS < 1) pdfS = 1;
+                if (self.knownTotalPages > 0 && pdfE > (NSInteger)self.knownTotalPages) pdfE = self.knownTotalPages;
+                if (pdfS > pdfE) {
+                    self.offsetPreviewLabel.text = @"Out of range";
+                    self.offsetPreviewLabel.textColor = [UIColor systemOrangeColor];
+                } else {
+                    self.offsetPreviewLabel.text = (pdfS == pdfE)
+                        ? [NSString stringWithFormat:@"→ PDF p.%ld", (long)pdfS]
+                        : [NSString stringWithFormat:@"→ PDF %ld–%ld", (long)pdfS, (long)pdfE];
+                    self.offsetPreviewLabel.textColor = [UIColor systemTealColor];
+                }
+            }
+        } else {
+            self.offsetPreviewLabel.text = @"";
+        }
+    }
+
+    if (changed && self.onPreferredHeightChanged) {
+        self.onPreferredHeightChanged([self preferredHeight]);
+    }
+}
+
 - (CGFloat)preferredHeight {
     BOOL showRange = (self.pagesModeControl.selectedSegmentIndex == 1);
-    return showRange ? 460.0 : 410.0;
+    if (!showRange) return 410.0;
+    BOOL hasExtra = ([self maxExtraGoodNotesPages] > 0);
+    return hasExtra ? 500.0 : 460.0;
 }
 
 - (void)prepareForPresentation {
@@ -386,6 +526,7 @@
     self.thisPageButton.enabled = controlsEnabled;
     self.ocrSwitch.enabled = controlsEnabled;
     self.refreshButton.enabled = controlsEnabled;
+    [self syncOffsetRowAndNotifyHeightIfNeeded];
 }
 
 - (void)prefillRangeFieldsIfNeeded {
@@ -425,6 +566,7 @@
     if (self.pdfReachable && self.pdfReady && !self.isWorking && self.knownTotalPages > 0) {
         self.statusLabel.text = [self readyStatusTextForTotal:self.knownTotalPages current:self.knownCurrentPage];
     }
+    [self syncOffsetRowAndNotifyHeightIfNeeded];
 }
 
 - (NSString *)readyStatusTextForTotal:(uint16_t)pdfTotal current:(uint16_t)pdfCurrent {
@@ -647,6 +789,7 @@
     if (showRange) {
         [self prefillRangeFieldsIfNeeded];
     }
+    [self syncOffsetRowAndNotifyHeightIfNeeded];
     if (self.onPreferredHeightChanged) {
         self.onPreferredHeightChanged([self preferredHeight]);
     }
@@ -654,14 +797,36 @@
 
 - (void)handleRangeFieldEdited {
     self.hasUserEditedRange = YES;
+    [self syncOffsetRowAndNotifyHeightIfNeeded];
+}
+
+- (void)handleOffsetMinus {
+    if (self.addedPagesBefore > 0) {
+        self.addedPagesBefore -= 1;
+        [self syncOffsetRowAndNotifyHeightIfNeeded];
+    }
+}
+
+- (void)handleOffsetPlus {
+    NSInteger maxExtra = [self maxExtraGoodNotesPages];
+    if (self.addedPagesBefore < maxExtra) {
+        self.addedPagesBefore += 1;
+        [self syncOffsetRowAndNotifyHeightIfNeeded];
+    }
 }
 
 - (void)handleFillCurrentPage {
     self.hasUserEditedRange = YES;
-    uint16_t cur = (self.knownCurrentPage >= 1) ? self.knownCurrentPage : 1;
+    uint16_t cur = 1;
+    if ([self maxExtraGoodNotesPages] > 0 && self.lastPageInfo.gnCurrentPage >= 1) {
+        cur = self.lastPageInfo.gnCurrentPage;
+    } else if (self.knownCurrentPage >= 1) {
+        cur = self.knownCurrentPage;
+    }
     NSString *s = [NSString stringWithFormat:@"%u", cur];
     self.fromField.text = s;
     self.toField.text = s;
+    [self syncOffsetRowAndNotifyHeightIfNeeded];
 }
 
 - (void)handleOCRToggle {
@@ -699,13 +864,25 @@
             [self showLocalError:@"Invalid page range (From must be ≤ To)."];
             return;
         }
+
+        NSInteger maxExtra = [self maxExtraGoodNotesPages];
+        NSInteger offset = (maxExtra > 0) ? MIN(maxExtra, MAX(0, self.addedPagesBefore)) : 0;
+        if (offset > 0) {
+            startPage -= offset;
+            endPage -= offset;
+            if (endPage < 1) {
+                [self showLocalError:@"That range is only added GoodNotes pages (use Copy Text via Export → PDF)."];
+                return;
+            }
+            if (startPage < 1) startPage = 1;
+        }
+
         if (self.knownTotalPages > 0 && startPage > (NSInteger)self.knownTotalPages) {
-            [self showLocalError:[NSString stringWithFormat:@"Start page exceeds total (%u pages).", self.knownTotalPages]];
+            [self showLocalError:[NSString stringWithFormat:@"Start page exceeds PDF total (%u pages).", self.knownTotalPages]];
             return;
         }
         if (self.knownTotalPages > 0 && endPage > (NSInteger)self.knownTotalPages) {
             endPage = self.knownTotalPages;
-            self.toField.text = [NSString stringWithFormat:@"%ld", (long)endPage];
         }
     }
 

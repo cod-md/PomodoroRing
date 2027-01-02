@@ -1,6 +1,6 @@
 Package: com.codmd.pomodororing
 Name: PomodoroRing
-Version: 1.0.10
+Version: 1.0.11
 Architecture: iphoneos-arm64
 Description: Floating transparent segmented Pomodoro timer overlay for jailbroken iOS/iPadOS (15.0–17.2+). Customize transparency, size, rotation, segment colors, proportions, and per-part study/break durations right on screen.
 Maintainer: cod-md
