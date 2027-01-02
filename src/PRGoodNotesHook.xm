@@ -40,7 +40,7 @@ static _Atomic(uint32_t) gStateSeq = 0;
 static BOOL gBridgeStarted = NO;
 
 static void PRInitMapsLocked(void) {
-    static const CFDictionaryKeyCallBacks rawKeyCB = {0, NULL, NULL, NULL, NULL};
+    static const CFDictionaryKeyCallBacks rawKeyCB = {0, NULL, NULL, NULL, NULL, NULL};
     if (!gDocToURL) {
         gDocToURL = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &rawKeyCB, &kCFTypeDictionaryValueCallBacks);
     }
