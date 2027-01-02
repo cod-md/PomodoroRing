@@ -4,6 +4,7 @@ NSString * const kPRGN5BundleIdentifier = @"com.goodnotesapp.x";
 NSString * const kPRGN5CommandNotification = @"com.codmd.pomodororing/gn5-cmd";
 NSString * const kPRGN5StateNotification = @"com.codmd.pomodororing/gn5-state";
 NSString * const kPRGN5ResultNotification = @"com.codmd.pomodororing/gn5-result";
+NSString * const kPRGN5DiagNotification = @"com.codmd.pomodororing/gn5-diag";
 NSString * const kPRPDFUseOCRDefaultsKey = @"com.codmd.pomodororing.pdfUseOCR";
 
 uint64_t PRGN5PackCommand(PRGN5Command cmd) {
@@ -70,4 +71,28 @@ PRGN5Result PRGN5UnpackResult(uint64_t raw) {
     result.ocrUsed = (raw & (1ULL << 48)) != 0;
     result.totalToExtract = (uint16_t)((raw >> 49) & 0x7FFFULL);
     return result;
+}
+
+uint64_t PRGN5PackDiag(PRGN5Diag diag) {
+    uint64_t raw = 0;
+    raw |= ((uint64_t)diag.createURLHits & 0xFFULL) << 0;
+    raw |= ((uint64_t)diag.createProvHits & 0xFFULL) << 8;
+    raw |= ((uint64_t)diag.getPageHits & 0xFFULL) << 16;
+    raw |= ((uint64_t)diag.drawHits & 0xFFULL) << 24;
+    raw |= ((uint64_t)diag.pdfKitHits & 0xFFULL) << 32;
+    raw |= ((uint64_t)diag.fdScanHits & 0xFFULL) << 40;
+    raw |= ((uint64_t)diag.attachPDFCount & 0xFFFFULL) << 48;
+    return raw;
+}
+
+PRGN5Diag PRGN5UnpackDiag(uint64_t raw) {
+    PRGN5Diag diag;
+    diag.createURLHits = (uint8_t)((raw >> 0) & 0xFFULL);
+    diag.createProvHits = (uint8_t)((raw >> 8) & 0xFFULL);
+    diag.getPageHits = (uint8_t)((raw >> 16) & 0xFFULL);
+    diag.drawHits = (uint8_t)((raw >> 24) & 0xFFULL);
+    diag.pdfKitHits = (uint8_t)((raw >> 32) & 0xFFULL);
+    diag.fdScanHits = (uint8_t)((raw >> 40) & 0xFFULL);
+    diag.attachPDFCount = (uint16_t)((raw >> 48) & 0xFFFFULL);
+    return diag;
 }

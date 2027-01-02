@@ -7,6 +7,7 @@ FOUNDATION_EXPORT NSString * const kPRGN5BundleIdentifier;
 FOUNDATION_EXPORT NSString * const kPRGN5CommandNotification;
 FOUNDATION_EXPORT NSString * const kPRGN5StateNotification;
 FOUNDATION_EXPORT NSString * const kPRGN5ResultNotification;
+FOUNDATION_EXPORT NSString * const kPRGN5DiagNotification;
 FOUNDATION_EXPORT NSString * const kPRPDFUseOCRDefaultsKey;
 
 typedef NS_ENUM(uint8_t, PRGN5Action) {
@@ -61,6 +62,16 @@ typedef struct {
     uint16_t totalToExtract; // lower 15 bits
 } PRGN5Result;
 
+typedef struct {
+    uint8_t createURLHits;   // capped 0..255
+    uint8_t createProvHits;  // capped 0..255
+    uint8_t getPageHits;     // capped 0..255
+    uint8_t drawHits;        // capped 0..255
+    uint8_t pdfKitHits;      // capped 0..255
+    uint8_t fdScanHits;      // capped 0..255
+    uint16_t attachPDFCount; // capped 0..65535
+} PRGN5Diag;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -73,6 +84,9 @@ PRGN5State PRGN5UnpackState(uint64_t raw);
 
 uint64_t PRGN5PackResult(PRGN5Result result);
 PRGN5Result PRGN5UnpackResult(uint64_t raw);
+
+uint64_t PRGN5PackDiag(PRGN5Diag diag);
+PRGN5Diag PRGN5UnpackDiag(uint64_t raw);
 
 #ifdef __cplusplus
 }

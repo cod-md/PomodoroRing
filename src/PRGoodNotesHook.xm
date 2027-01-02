@@ -7,6 +7,13 @@
 #import <os/lock.h>
 #import <stdatomic.h>
 #import <math.h>
+#import <dlfcn.h>
+#import <fcntl.h>
+#import <unistd.h>
+#import <sys/stat.h>
+#import <limits.h>
+#import <objc/runtime.h>
+#import <string.h>
 #import "PRPDFBridge.h"
 
 #pragma mark - Shared Tracking State (GoodNotes 5 Process Only)
@@ -16,7 +23,7 @@ static CFMutableDictionaryRef gDocToURL = NULL;       // CGPDFDocumentRef -> NSU
 static CFMutableDictionaryRef gDocToProvider = NULL;  // CGPDFDocumentRef -> CGDataProviderRef
 static CFMutableDictionaryRef gProviderToURL = NULL;  // CGDataProviderRef -> NSURL*
 
-static CGPDFDocumentRef gActiveDocPtr = NULL; // identity pointer only; NEVER dereference outside draw hook
+static CGPDFDocumentRef gActiveDocPtr = NULL; // identity pointer only; NEVER dereference outside hook
 static NSURL *gActiveURL = nil;
 static CGDataProviderRef gActiveProvider = NULL; // retained
 static size_t gActiveTotalPages = 0;
@@ -29,9 +36,19 @@ static BOOL gLastPostedHasDoc = NO;
 
 static __thread BOOL gPRInOwnRender = NO;
 
+// Diagnostic hit counters
+static _Atomic(uint32_t) gHitCreateURL = 0;
+static _Atomic(uint32_t) gHitCreateProv = 0;
+static _Atomic(uint32_t) gHitGetPage = 0;
+static _Atomic(uint32_t) gHitDraw = 0;
+static _Atomic(uint32_t) gHitPDFKit = 0;
+static _Atomic(uint32_t) gHitFDScan = 0;
+static _Atomic(uint32_t) gAttachPDFCount = 0;
+
 static int gCmdNotifyToken = 0;
 static int gStateNotifyToken = 0;
 static int gResultNotifyToken = 0;
+static int gDiagNotifyToken = 0;
 static dispatch_queue_t gExtractQueue = nil;
 static dispatch_queue_t gNotifyQueue = nil;
 static _Atomic(uint32_t) gActiveRequestId = 0;
@@ -50,6 +67,26 @@ static void PRInitMapsLocked(void) {
     if (!gProviderToURL) {
         gProviderToURL = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &rawKeyCB, &kCFTypeDictionaryValueCallBacks);
     }
+}
+
+static uint8_t PRCapU8(uint32_t v) {
+    return (v > 255U) ? 255U : (uint8_t)v;
+}
+
+static void PRPostDiag(void) {
+    if (gDiagNotifyToken == 0) return;
+    PRGN5Diag d;
+    d.createURLHits = PRCapU8(atomic_load(&gHitCreateURL));
+    d.createProvHits = PRCapU8(atomic_load(&gHitCreateProv));
+    d.getPageHits = PRCapU8(atomic_load(&gHitGetPage));
+    d.drawHits = PRCapU8(atomic_load(&gHitDraw));
+    d.pdfKitHits = PRCapU8(atomic_load(&gHitPDFKit));
+    d.fdScanHits = PRCapU8(atomic_load(&gHitFDScan));
+    uint32_t att = atomic_load(&gAttachPDFCount);
+    d.attachPDFCount = (uint16_t)(att > 65535U ? 65535U : att);
+    uint64_t packed = PRGN5PackDiag(d);
+    notify_set_state(gDiagNotifyToken, packed);
+    notify_post(kPRGN5DiagNotification.UTF8String);
 }
 
 static void PRPostState(PRGN5Status status,
@@ -89,7 +126,145 @@ static void PRPostResult(uint32_t charCount,
     notify_post(kPRGN5ResultNotification.UTF8String);
 }
 
-static void PRPostSnapshotIdleState(void) {
+static BOOL PRPathHasPDFMagicAtFD(int fd) {
+    unsigned char magic[5] = {0};
+    ssize_t n = pread(fd, magic, sizeof(magic), 0);
+    if (n < 5) return NO;
+    return (memcmp(magic, "%PDF-", 5) == 0);
+}
+
+static BOOL PRFileHasPDFMagic(NSString *path) {
+    if (path.length == 0) return NO;
+    int fd = open(path.UTF8String, O_RDONLY | O_NONBLOCK);
+    if (fd < 0) return NO;
+    BOOL isPDF = PRPathHasPDFMagicAtFD(fd);
+    close(fd);
+    return isPDF;
+}
+
+static void PRRefreshAttachmentsPDFCount(void) {
+    NSString *home = NSHomeDirectory();
+    if (home.length == 0) return;
+    NSArray<NSString *> *candidates = @[
+        [home stringByAppendingPathComponent:@"Library/Attachments"],
+        [home stringByAppendingPathComponent:@"Documents"],
+    ];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    uint32_t count = 0;
+    for (NSString *dir in candidates) {
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:dir isDirectory:&isDir] || !isDir) continue;
+        NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:dir error:nil];
+        NSUInteger inspected = 0;
+        for (NSString *name in entries) {
+            if (inspected >= 300) break;
+            NSString *full = [dir stringByAppendingPathComponent:name];
+            struct stat st;
+            if (stat(full.UTF8String, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 100) continue;
+            inspected += 1;
+            if ([name.lowercaseString hasSuffix:@".pdf"] || PRFileHasPDFMagic(full)) {
+                count += 1;
+            }
+        }
+    }
+    atomic_store(&gAttachPDFCount, count);
+}
+
+static NSString *PRNormalizePath(NSString *path) {
+    if ([path hasPrefix:@"/private/var/"]) {
+        return [path substringFromIndex:[@"/private" length]];
+    }
+    return path ?: @"";
+}
+
+static void PRScanOpenPDFFileDescriptors(void) {
+    NSString *home = PRNormalizePath(NSHomeDirectory());
+    if (home.length == 0) return;
+
+    NSURL *bestURL = nil;
+    size_t bestPages = 0;
+    int bestScore = -1;
+    uint32_t foundCount = 0;
+
+    char pathBuf[PATH_MAX];
+    for (int fd = 3; fd < 512; fd++) {
+        memset(pathBuf, 0, sizeof(pathBuf));
+        if (fcntl(fd, F_GETPATH, pathBuf) != 0) continue;
+        if (pathBuf[0] == '\0') continue;
+
+        NSString *rawPath = [NSString stringWithUTF8String:pathBuf];
+        if (!rawPath) continue;
+        NSString *path = PRNormalizePath(rawPath);
+        if (![path hasPrefix:home]) continue;
+
+        NSString *lower = path.lowercaseString;
+        if ([lower containsString:@"/caches/"] ||
+            [lower containsString:@"/preferences/"] ||
+            [lower containsString:@"/databases/"] ||
+            [lower hasSuffix:@".sqlite"] ||
+            [lower hasSuffix:@".sqlite-wal"] ||
+            [lower hasSuffix:@".sqlite-shm"] ||
+            [lower hasSuffix:@".db"] ||
+            [lower hasSuffix:@".plist"]) {
+            continue;
+        }
+
+        struct stat st;
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 100) continue;
+        if (!PRPathHasPDFMagicAtFD(fd)) continue;
+
+        foundCount += 1;
+        NSURL *url = [NSURL fileURLWithPath:path];
+        size_t pages = 0;
+        gPRInOwnRender = YES;
+        CGPDFDocumentRef testDoc = CGPDFDocumentCreateWithURL((__bridge CFURLRef)url);
+        if (testDoc) {
+            pages = CGPDFDocumentGetNumberOfPages(testDoc);
+            CGPDFDocumentRelease(testDoc);
+        }
+        gPRInOwnRender = NO;
+
+        if (pages == 0) continue;
+        int score = 10;
+        if ([lower containsString:@"/attachments/"]) score += 40;
+        if ([lower containsString:@"/documents/"]) score += 25;
+        if ([lower hasSuffix:@".pdf"]) score += 10;
+        if (pages > 1) score += 20;
+
+        if (score > bestScore || (score == bestScore && pages > bestPages)) {
+            bestScore = score;
+            bestPages = pages;
+            bestURL = url;
+        }
+    }
+
+    if (foundCount > 0) {
+        atomic_fetch_add(&gHitFDScan, foundCount);
+    }
+
+    if (bestURL && bestPages > 0) {
+        os_unfair_lock_lock(&gPRLock);
+        BOOL shouldSet = (!gActiveHasDoc || (!gActiveURL && !gActiveProvider));
+        if (shouldSet) {
+            gActiveURL = bestURL;
+            gActiveTotalPages = bestPages;
+            gActiveHasDoc = YES;
+            if (gActiveCurrentPage == 0) gActiveCurrentPage = 1;
+        }
+        os_unfair_lock_unlock(&gPRLock);
+    }
+}
+
+static void PRPostSnapshotIdleState(BOOL allowFallbackScan) {
+    os_unfair_lock_lock(&gPRLock);
+    BOOL hasUsable = (gActiveHasDoc && (gActiveURL != nil || gActiveProvider != NULL));
+    os_unfair_lock_unlock(&gPRLock);
+
+    if (allowFallbackScan && !hasUsable) {
+        PRScanOpenPDFFileDescriptors();
+        PRRefreshAttachmentsPDFCount();
+    }
+
     os_unfair_lock_lock(&gPRLock);
     BOOL hasDoc = gActiveHasDoc;
     size_t total = gActiveTotalPages;
@@ -101,6 +276,7 @@ static void PRPostSnapshotIdleState(void) {
     if (atomic_load(&gIsExtracting)) {
         return;
     }
+    PRPostDiag();
     PRGN5Status status = hasDoc ? PRGN5StatusReady : PRGN5StatusNoPDF;
     PRPostState(status, PRGN5ErrorNone, total, current, 0, hasURL, hasProv);
 }
@@ -108,13 +284,12 @@ static void PRPostSnapshotIdleState(void) {
 static void PRScheduleIdleStateBroadcast(void) {
     if (!gNotifyQueue) return;
     dispatch_async(gNotifyQueue, ^{
-        PRPostSnapshotIdleState();
+        PRPostSnapshotIdleState(NO);
     });
 }
 
 static void PRRecordURLForDoc(CGPDFDocumentRef doc, NSURL *url) {
-    if (!doc || !url) return;
-    if (!url.isFileURL) return;
+    if (!doc || !url || !url.isFileURL) return;
     CGDataProviderRef provToRelease = NULL;
     os_unfair_lock_lock(&gPRLock);
     PRInitMapsLocked();
@@ -136,8 +311,7 @@ static void PRRecordURLForDoc(CGPDFDocumentRef doc, NSURL *url) {
 }
 
 static void PRRecordURLForProvider(CGDataProviderRef provider, NSURL *url) {
-    if (!provider || !url) return;
-    if (!url.isFileURL) return;
+    if (!provider || !url || !url.isFileURL) return;
     os_unfair_lock_lock(&gPRLock);
     PRInitMapsLocked();
     if (CFDictionaryGetCount(gProviderToURL) > 128) {
@@ -147,28 +321,36 @@ static void PRRecordURLForProvider(CGDataProviderRef provider, NSURL *url) {
     os_unfair_lock_unlock(&gPRLock);
 }
 
-static void PRHandleDrawnPDFPage(CGContextRef ctx, CGPDFPageRef page) {
-    if (gPRInOwnRender || !page) return;
-    CGPDFDocumentRef doc = CGPDFPageGetDocument(page);
+static void PRConsiderDocument(CGPDFDocumentRef doc,
+                               NSURL *explicitURL,
+                               CGDataProviderRef explicitProv,
+                               size_t pageNum,
+                               BOOL isExplicitDraw,
+                               BOOL isLargeDraw) {
     if (!doc) return;
 
-    CGRect mediaBox = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
-    CGFloat maxMediaDim = MAX(fabs(mediaBox.size.width), fabs(mediaBox.size.height));
-    if (maxMediaDim < 120.0) {
-        // Ignore tiny vector PDF icons/badges
-        return;
-    }
-
-    BOOL isLarge = YES;
-    if (ctx && CGBitmapContextGetData(ctx) != NULL) {
-        size_t bw = CGBitmapContextGetWidth(ctx);
-        size_t bh = CGBitmapContextGetHeight(ctx);
-        isLarge = (bw >= 350 || bh >= 350);
-    }
-
-    size_t pageNum = CGPDFPageGetPageNumber(page);
     size_t totalPages = CGPDFDocumentGetNumberOfPages(doc);
     if (totalPages == 0) return;
+
+    CGFloat maxMediaDim = 0.0;
+    BOOL prevOwn = gPRInOwnRender;
+    gPRInOwnRender = YES;
+    @try {
+        CGPDFPageRef probePage = (pageNum >= 1 && pageNum <= totalPages)
+            ? CGPDFDocumentGetPage(doc, pageNum)
+            : CGPDFDocumentGetPage(doc, 1);
+        if (probePage) {
+            CGRect mediaBox = CGPDFPageGetBoxRect(probePage, kCGPDFMediaBox);
+            maxMediaDim = MAX(fabs(mediaBox.size.width), fabs(mediaBox.size.height));
+        }
+    } @finally {
+        gPRInOwnRender = prevOwn;
+    }
+
+    // Ignore tiny vector icons (< 120pt) unless multi-page
+    if (totalPages == 1 && maxMediaDim > 0.0 && maxMediaDim < 120.0) {
+        return;
+    }
 
     CGDataProviderRef oldActiveProv = NULL;
     BOOL shouldNotify = NO;
@@ -176,20 +358,27 @@ static void PRHandleDrawnPDFPage(CGContextRef ctx, CGPDFPageRef page) {
 
     os_unfair_lock_lock(&gPRLock);
     PRInitMapsLocked();
-    NSURL *mappedURL = (__bridge NSURL *)CFDictionaryGetValue(gDocToURL, doc);
-    CGDataProviderRef mappedProv = (CGDataProviderRef)CFDictionaryGetValue(gDocToProvider, doc);
+    NSURL *mappedURL = explicitURL ?: (__bridge NSURL *)CFDictionaryGetValue(gDocToURL, doc);
+    CGDataProviderRef mappedProv = explicitProv ?: (CGDataProviderRef)CFDictionaryGetValue(gDocToProvider, doc);
     BOOL candidateUsable = (mappedURL != nil || mappedProv != NULL);
     BOOL currentUsable = (gActiveURL != nil || gActiveProvider != NULL);
 
     BOOL shouldPromote = NO;
     if (!gActiveHasDoc) {
-        shouldPromote = (maxMediaDim >= 180.0);
+        shouldPromote = YES;
     } else if (doc == gActiveDocPtr) {
         shouldPromote = YES;
-    } else if (isLarge && maxMediaDim >= 200.0) {
+    } else if (isExplicitDraw && isLargeDraw && (totalPages >= 2 || maxMediaDim >= 180.0)) {
         if (candidateUsable || !currentUsable) {
             shouldPromote = YES;
         }
+    } else if (candidateUsable && !currentUsable) {
+        shouldPromote = YES;
+    } else if (candidateUsable && totalPages >= 2 && gActiveTotalPages <= 1) {
+        shouldPromote = YES;
+    } else if (candidateUsable && totalPages >= 2 && !isExplicitDraw) {
+        // Prefer latest opened/accessed multi-page PDF document
+        shouldPromote = YES;
     }
 
     if (shouldPromote) {
@@ -204,22 +393,17 @@ static void PRHandleDrawnPDFPage(CGContextRef ctx, CGPDFPageRef page) {
             gActiveTotalPages = totalPages;
             gActiveHasDoc = YES;
         } else {
-            // Backfill URL/provider if captured later
-            if (!gActiveURL && mappedURL) {
-                gActiveURL = mappedURL;
-            }
+            if (!gActiveURL && mappedURL) gActiveURL = mappedURL;
             if (!gActiveProvider && mappedProv) {
                 gActiveProvider = CGDataProviderRetain(mappedProv);
             }
-            if (totalPages > 0) {
-                gActiveTotalPages = totalPages;
-            }
+            if (totalPages > 0) gActiveTotalPages = totalPages;
         }
 
-        if (isLarge && pageNum >= 1 && pageNum <= totalPages) {
+        if (pageNum >= 1 && pageNum <= totalPages && (isLargeDraw || !isExplicitDraw || gActiveCurrentPage == 0)) {
             gActiveCurrentPage = pageNum;
-        } else if (gActiveCurrentPage == 0 && pageNum >= 1) {
-            gActiveCurrentPage = pageNum;
+        } else if (gActiveCurrentPage == 0) {
+            gActiveCurrentPage = 1;
         }
 
         BOOL stateChanged = (gLastPostedHasDoc != gActiveHasDoc) ||
@@ -241,6 +425,22 @@ static void PRHandleDrawnPDFPage(CGContextRef ctx, CGPDFPageRef page) {
     if (shouldNotify) {
         PRScheduleIdleStateBroadcast();
     }
+}
+
+static void PRHandleDrawnPDFPage(CGContextRef ctx, CGPDFPageRef page) {
+    if (gPRInOwnRender || !page) return;
+    CGPDFDocumentRef doc = CGPDFPageGetDocument(page);
+    if (!doc) return;
+
+    BOOL isLarge = YES;
+    if (ctx && CGBitmapContextGetData(ctx) != NULL) {
+        size_t bw = CGBitmapContextGetWidth(ctx);
+        size_t bh = CGBitmapContextGetHeight(ctx);
+        isLarge = (bw >= 240 || bh >= 240);
+    }
+
+    size_t pageNum = CGPDFPageGetPageNumber(page);
+    PRConsiderDocument(doc, nil, NULL, pageNum, YES, isLarge);
 }
 
 #pragma mark - PDF Rendering & Vision OCR
@@ -267,7 +467,6 @@ static CGImageRef PRRenderPDFPageToImage(CGPDFPageRef page, CGFloat maxDimension
 
     size_t pixelW = (size_t)MAX(1.0, ceil(logicalW * scale));
     size_t pixelH = (size_t)MAX(1.0, ceil(logicalH * scale));
-    // Guard against huge allocations
     if (pixelW > 3200 || pixelH > 3200) {
         CGFloat clampFactor = 3200.0 / (CGFloat)MAX(pixelW, pixelH);
         pixelW = (size_t)MAX(1.0, floor((CGFloat)pixelW * clampFactor));
@@ -343,7 +542,6 @@ static NSString *PRRecognizeTextFromCGImage(CGImageRef image, BOOL *visionAvaila
         CGFloat ay = CGRectGetMidY(a.boundingBox);
         CGFloat by = CGRectGetMidY(b.boundingBox);
         if (fabs(ay - by) > 0.015) {
-            // Vision origin is bottom-left: higher Y comes first
             return (ay > by) ? NSOrderedAscending : NSOrderedDescending;
         }
         CGFloat ax = CGRectGetMinX(a.boundingBox);
@@ -371,6 +569,14 @@ static void PRRunExtractionCommand(PRGN5Command cmd) {
     uint32_t reqId = atomic_fetch_add(&gActiveRequestId, 1) + 1;
 
     os_unfair_lock_lock(&gPRLock);
+    BOOL hasUsable = (gActiveHasDoc && (gActiveURL != nil || gActiveProvider != NULL));
+    os_unfair_lock_unlock(&gPRLock);
+
+    if (!hasUsable) {
+        PRScanOpenPDFFileDescriptors();
+    }
+
+    os_unfair_lock_lock(&gPRLock);
     BOOL hasDoc = gActiveHasDoc;
     NSURL *urlCopy = [gActiveURL copy];
     CGDataProviderRef provCopy = gActiveProvider ? CGDataProviderRetain(gActiveProvider) : NULL;
@@ -382,6 +588,7 @@ static void PRRunExtractionCommand(PRGN5Command cmd) {
 
     if (!hasDoc || (!hadURL && !hadProv)) {
         if (provCopy) CGDataProviderRelease(provCopy);
+        PRPostDiag();
         PRPostState(PRGN5StatusError, PRGN5ErrorNoPDF, knownTotal, 0, 0, hadURL, hadProv);
         return;
     }
@@ -477,7 +684,9 @@ static void PRRunExtractionCommand(PRGN5Command cmd) {
                 @autoreleasepool {
                     NSString *pageText = nil;
                     if (cmd.useOCR) {
+                        gPRInOwnRender = YES;
                         CGPDFPageRef cgPage = CGPDFDocumentGetPage(cgDoc, p);
+                        gPRInOwnRender = NO;
                         CGImageRef img = PRRenderPDFPageToImage(cgPage, 2200.0);
                         BOOL visionOK = YES;
                         if (img) {
@@ -489,8 +698,13 @@ static void PRRunExtractionCommand(PRGN5Command cmd) {
                             return;
                         }
                     } else if (pdfDoc) {
-                        PDFPage *pdfPage = [pdfDoc pageAtIndex:(NSUInteger)(p - 1)];
-                        pageText = pdfPage.string;
+                        gPRInOwnRender = YES;
+                        @try {
+                            PDFPage *pdfPage = [pdfDoc pageAtIndex:(NSUInteger)(p - 1)];
+                            pageText = pdfPage.string;
+                        } @finally {
+                            gPRInOwnRender = NO;
+                        }
                     }
 
                     NSString *trimmed = [pageText stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -555,6 +769,7 @@ static void PRGN5StartBridge(void) {
 
     notify_register_check(kPRGN5StateNotification.UTF8String, &gStateNotifyToken);
     notify_register_check(kPRGN5ResultNotification.UTF8String, &gResultNotifyToken);
+    notify_register_check(kPRGN5DiagNotification.UTF8String, &gDiagNotifyToken);
 
     notify_register_dispatch(kPRGN5CommandNotification.UTF8String, &gCmdNotifyToken, gNotifyQueue, ^(int token) {
         uint64_t raw = 0;
@@ -562,7 +777,7 @@ static void PRGN5StartBridge(void) {
         PRGN5Command cmd = PRGN5UnpackCommand(raw);
         switch (cmd.action) {
             case PRGN5ActionPing:
-                PRPostSnapshotIdleState();
+                PRPostSnapshotIdleState(YES);
                 break;
             case PRGN5ActionExtract:
                 PRRunExtractionCommand(cmd);
@@ -575,7 +790,29 @@ static void PRGN5StartBridge(void) {
         }
     });
 
-    PRPostSnapshotIdleState();
+    PRPostSnapshotIdleState(NO);
+}
+
+#pragma mark - Dynamic CoreGraphics Options Hook
+
+typedef void (*PRDrawPDFOptsFn)(CGContextRef c, CGPDFPageRef page, CFDictionaryRef options);
+static PRDrawPDFOptsFn orig_CGContextDrawPDFPageWithOptions = NULL;
+
+static void hook_CGContextDrawPDFPageWithOptions(CGContextRef c, CGPDFPageRef page, CFDictionaryRef options) {
+    if (!gPRInOwnRender && page) {
+        atomic_fetch_add(&gHitDraw, 1);
+        PRHandleDrawnPDFPage(c, page);
+    }
+    if (orig_CGContextDrawPDFPageWithOptions) {
+        orig_CGContextDrawPDFPageWithOptions(c, page, options);
+    }
+}
+
+static void PRInstallDynamicCoreGraphicsHooks(void) {
+    void *sym = dlsym(RTLD_DEFAULT, "CGContextDrawPDFPageWithOptions");
+    if (sym) {
+        MSHookFunction(sym, (void *)hook_CGContextDrawPDFPageWithOptions, (void **)&orig_CGContextDrawPDFPageWithOptions);
+    }
 }
 
 #pragma mark - CoreGraphics Hooks (GoodNotes 5 Only)
@@ -584,7 +821,7 @@ static void PRGN5StartBridge(void) {
 
 %hookf(CGDataProviderRef, CGDataProviderCreateWithURL, CFURLRef url) {
     CGDataProviderRef prov = %orig;
-    if (prov && url) {
+    if (prov && url && !gPRInOwnRender) {
         PRRecordURLForProvider(prov, (__bridge NSURL *)url);
     }
     return prov;
@@ -592,7 +829,7 @@ static void PRGN5StartBridge(void) {
 
 %hookf(CGDataProviderRef, CGDataProviderCreateWithFilename, const char *filename) {
     CGDataProviderRef prov = %orig;
-    if (prov && filename && filename[0] != '\0') {
+    if (prov && filename && filename[0] != '\0' && !gPRInOwnRender) {
         NSString *path = [NSString stringWithUTF8String:filename];
         if (path.length > 0) {
             PRRecordURLForProvider(prov, [NSURL fileURLWithPath:path]);
@@ -620,8 +857,11 @@ static void PRGN5StartBridge(void) {
 
 %hookf(CGPDFDocumentRef, CGPDFDocumentCreateWithURL, CFURLRef url) {
     CGPDFDocumentRef doc = %orig;
-    if (doc && url) {
-        PRRecordURLForDoc(doc, (__bridge NSURL *)url);
+    if (doc && url && !gPRInOwnRender) {
+        atomic_fetch_add(&gHitCreateURL, 1);
+        NSURL *nsURL = (__bridge NSURL *)url;
+        PRRecordURLForDoc(doc, nsURL);
+        PRConsiderDocument(doc, nsURL, NULL, 0, NO, NO);
     }
     return doc;
 }
@@ -629,7 +869,11 @@ static void PRGN5StartBridge(void) {
 %hookf(CGPDFDocumentRef, CGPDFDocumentCreateWithProvider, CGDataProviderRef provider) {
     CGPDFDocumentRef doc = %orig;
     if (doc && provider && !gPRInOwnRender) {
+        atomic_fetch_add(&gHitCreateProv, 1);
         CGDataProviderRef provToRelease = NULL;
+        NSURL *mappedURL = nil;
+        CGDataProviderRef mappedProv = NULL;
+
         os_unfair_lock_lock(&gPRLock);
         PRInitMapsLocked();
         const void *urlVal = CFDictionaryGetValue(gProviderToURL, provider);
@@ -638,6 +882,7 @@ static void PRGN5StartBridge(void) {
                 CFDictionaryRemoveAllValues(gDocToURL);
             }
             CFDictionarySetValue(gDocToURL, doc, urlVal);
+            mappedURL = (__bridge NSURL *)urlVal;
             CGDataProviderRef existingProv = (CGDataProviderRef)CFDictionaryGetValue(gDocToProvider, doc);
             if (existingProv) {
                 provToRelease = CGDataProviderRetain(existingProv);
@@ -645,13 +890,25 @@ static void PRGN5StartBridge(void) {
             }
         } else if (CFDictionaryGetCount(gDocToProvider) < 24) {
             CFDictionarySetValue(gDocToProvider, doc, provider);
+            mappedProv = provider;
         }
         os_unfair_lock_unlock(&gPRLock);
+
         if (provToRelease) {
             CGDataProviderRelease(provToRelease);
         }
+        PRConsiderDocument(doc, mappedURL, mappedProv, 0, NO, NO);
     }
     return doc;
+}
+
+%hookf(CGPDFPageRef, CGPDFDocumentGetPage, CGPDFDocumentRef document, size_t pageNumber) {
+    CGPDFPageRef page = %orig;
+    if (page && document && !gPRInOwnRender) {
+        atomic_fetch_add(&gHitGetPage, 1);
+        PRConsiderDocument(document, nil, NULL, pageNumber, NO, NO);
+    }
+    return page;
 }
 
 %hookf(void, CGPDFDocumentRelease, CGPDFDocumentRef document) {
@@ -670,7 +927,6 @@ static void PRGN5StartBridge(void) {
                 }
             }
             if (gActiveDocPtr == document) {
-                // Keep gActiveURL/gActiveProvider alive if still valid so user can copy even if doc reloaded
                 gActiveDocPtr = NULL;
             }
         }
@@ -684,10 +940,48 @@ static void PRGN5StartBridge(void) {
 
 %hookf(void, CGContextDrawPDFPage, CGContextRef c, CGPDFPageRef page) {
     if (!gPRInOwnRender && page) {
+        atomic_fetch_add(&gHitDraw, 1);
         PRHandleDrawnPDFPage(c, page);
     }
     %orig;
 }
+
+%end
+
+#pragma mark - Optional PDFKit Hooks
+
+%group PRGoodNotesPDFKitHooks
+
+%hook PDFDocument
+
+- (instancetype)initWithURL:(NSURL *)url {
+    PDFDocument *res = (PDFDocument *)%orig;
+    if (res && url && !gPRInOwnRender) {
+        atomic_fetch_add(&gHitPDFKit, 1);
+        CGPDFDocumentRef ref = res.documentRef;
+        if (ref) {
+            PRRecordURLForDoc(ref, url);
+            PRConsiderDocument(ref, url, NULL, 0, NO, NO);
+        }
+    }
+    return res;
+}
+
+- (PDFPage *)pageAtIndex:(NSUInteger)index {
+    PDFPage *page = %orig;
+    if (page && !gPRInOwnRender) {
+        atomic_fetch_add(&gHitPDFKit, 1);
+        CGPDFDocumentRef ref = [self documentRef];
+        NSURL *url = [self documentURL];
+        if (ref) {
+            if (url) PRRecordURLForDoc(ref, url);
+            PRConsiderDocument(ref, url, NULL, (size_t)index + 1, NO, NO);
+        }
+    }
+    return page;
+}
+
+%end
 
 %end
 
@@ -696,5 +990,9 @@ static void PRGN5StartBridge(void) {
     if ([bundleID isEqualToString:kPRGN5BundleIdentifier]) {
         PRGN5StartBridge();
         %init(PRGoodNotesHooks);
+        PRInstallDynamicCoreGraphicsHooks();
+        if (objc_getClass("PDFDocument") != nil) {
+            %init(PRGoodNotesPDFKitHooks);
+        }
     }
 }

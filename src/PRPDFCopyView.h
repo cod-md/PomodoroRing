@@ -24,6 +24,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)showLocalError:(NSString *)message;
 - (void)updateWithGoodNotesState:(PRGN5State)state reachable:(BOOL)reachable;
 - (void)updateWithResult:(PRGN5Result)result state:(PRGN5State)state;
+- (void)updateWithDiag:(PRGN5Diag)diag;
 
 @end
 

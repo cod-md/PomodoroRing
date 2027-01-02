@@ -23,6 +23,8 @@
 @property (nonatomic, assign) uint16_t knownTotalPages;
 @property (nonatomic, assign) uint16_t knownCurrentPage;
 @property (nonatomic, assign) BOOL hasUserEditedRange;
+@property (nonatomic, assign) BOOL hasDiag;
+@property (nonatomic, assign) PRGN5Diag lastDiag;
 @end
 
 @implementation PRPDFCopyView
@@ -92,7 +94,7 @@
         _statusLabel.text = @"Checking GoodNotes 5…";
         _statusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.92];
         _statusLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
-        _statusLabel.numberOfLines = 2;
+        _statusLabel.numberOfLines = 3;
         [statusCard addSubview:_statusLabel];
 
         _refreshButton = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -339,7 +341,7 @@
 
 - (CGFloat)preferredHeight {
     BOOL showRange = (self.pagesModeControl.selectedSegmentIndex == 1);
-    return showRange ? 446.0 : 396.0;
+    return showRange ? 460.0 : 410.0;
 }
 
 - (void)prepareForPresentation {
@@ -394,6 +396,27 @@
     }
 }
 
+- (NSString *)diagSummarySuffix {
+    if (!self.hasDiag) return @"";
+    return [NSString stringWithFormat:@"\n(u:%u p:%u g:%u d:%u k:%u fd:%u att:%u)",
+            self.lastDiag.createURLHits,
+            self.lastDiag.createProvHits,
+            self.lastDiag.getPageHits,
+            self.lastDiag.drawHits,
+            self.lastDiag.pdfKitHits,
+            self.lastDiag.fdScanHits,
+            self.lastDiag.attachPDFCount];
+}
+
+- (void)updateWithDiag:(PRGN5Diag)diag {
+    self.hasDiag = YES;
+    self.lastDiag = diag;
+    if (self.pdfReachable && !self.pdfReady && !self.isWorking) {
+        self.statusLabel.text = [NSString stringWithFormat:@"No PDF detected yet — reopen or refresh%@",
+                                 [self diagSummarySuffix]];
+    }
+}
+
 - (void)updateWithGoodNotesState:(PRGN5State)state reachable:(BOOL)reachable {
     self.pdfReachable = reachable;
     if (!reachable) {
@@ -419,7 +442,8 @@
             self.isWorking = NO;
             self.progressView.hidden = YES;
             self.statusDot.backgroundColor = [UIColor systemOrangeColor];
-            self.statusLabel.text = @"No PDF detected yet — open or scroll a page in GoodNotes 5";
+            self.statusLabel.text = [NSString stringWithFormat:@"No PDF detected yet — reopen or refresh%@",
+                                     [self diagSummarySuffix]];
             break;
 
         case PRGN5StatusReady: {
@@ -522,7 +546,9 @@
 - (NSString *)messageForErrorCode:(PRGN5ErrorCode)code totalPages:(uint16_t)total {
     switch (code) {
         case PRGN5ErrorNoPDF:
-            return @"Open a PDF in GoodNotes 5 first.";
+            return self.pdfReachable
+                ? @"No PDF detected yet — reopen the PDF and tap Refresh."
+                : @"Open a PDF in GoodNotes 5 first.";
         case PRGN5ErrorInvalidRange:
             return total > 0
                 ? [NSString stringWithFormat:@"Invalid page range (enter 1–%u).", total]

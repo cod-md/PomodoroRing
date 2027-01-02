@@ -141,10 +141,13 @@ static NSString * const kPRTimerStatePath = @"/var/mobile/Library/Preferences/co
 @property (nonatomic, assign) int gn5CmdNotifyToken;
 @property (nonatomic, assign) int gn5StateNotifyToken;
 @property (nonatomic, assign) int gn5ResultNotifyToken;
+@property (nonatomic, assign) int gn5DiagNotifyToken;
 @property (nonatomic, assign) uint32_t gn5RequestCounter;
 @property (nonatomic, assign) NSUInteger gn5PingToken;
 @property (nonatomic, assign) BOOL gn5GotReply;
 @property (nonatomic, assign) PRGN5State gn5LastState;
+@property (nonatomic, assign) BOOL gn5HasDiag;
+@property (nonatomic, assign) PRGN5Diag gn5LastDiag;
 @property (nonatomic, assign) BOOL started;
 @property (nonatomic, assign) BOOL isAnimatingVisibility;
 @property (nonatomic, assign) NSUInteger visibilityAnimToken;
@@ -233,6 +236,12 @@ static NSString * const kPRTimerStatePath = @"/var/mobile/Library/Preferences/co
         uint64_t raw = 0;
         if (notify_get_state(token, &raw) == NOTIFY_STATUS_OK) {
             [weakSelf handleGN5ResultUpdate:PRGN5UnpackResult(raw)];
+        }
+    });
+    notify_register_dispatch(kPRGN5DiagNotification.UTF8String, &_gn5DiagNotifyToken, dispatch_get_main_queue(), ^(int token) {
+        uint64_t raw = 0;
+        if (notify_get_state(token, &raw) == NOTIFY_STATUS_OK) {
+            [weakSelf handleGN5DiagUpdate:PRGN5UnpackDiag(raw)];
         }
     });
 }
@@ -1161,7 +1170,7 @@ static NSString * const kPRTimerStatePath = @"/var/mobile/Library/Preferences/co
     [self sendGN5Command:cmd];
 
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf || strongSelf.gn5PingToken != token || strongSelf.gn5GotReply) return;
         if (strongSelf.pdfCopyView && !strongSelf.pdfCopyView.hidden) {
@@ -1187,6 +1196,14 @@ static NSString * const kPRTimerStatePath = @"/var/mobile/Library/Preferences/co
     if (self.config.hapticEnabled) {
         UINotificationFeedbackGenerator *gen = [[UINotificationFeedbackGenerator alloc] init];
         [gen notificationOccurred:UINotificationFeedbackTypeSuccess];
+    }
+}
+
+- (void)handleGN5DiagUpdate:(PRGN5Diag)diag {
+    self.gn5HasDiag = YES;
+    self.gn5LastDiag = diag;
+    if (self.pdfCopyView && !self.pdfCopyView.hidden) {
+        [self.pdfCopyView updateWithDiag:diag];
     }
 }
 
